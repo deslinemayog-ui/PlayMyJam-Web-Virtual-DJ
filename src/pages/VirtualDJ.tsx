@@ -20,6 +20,7 @@ import MusicLibrary from '@/components/virtualDJ/MusicLibrary';
 import AutoDJPanel from '@/components/virtualDJ/AutoDJPanel';
 import TikTokLiveModal from '@/components/virtualDJ/TikTokLiveModal';
 import AIMCModal from '@/components/virtualDJ/AIMCModal';
+import FloatingAIMCAvatar from '@/components/virtualDJ/FloatingAIMCAvatar';
 import PioneerHardwareModal from '@/components/virtualDJ/PioneerHardwareModal';
 // import AirDJHUD from '@/components/virtualDJ/AirDJHUD';
 import { getSecretKeys } from '@/api';
@@ -275,16 +276,32 @@ const VirtualDJ = () => {
     (state: RootState) => state.globalVariables?.secrets?.GEMINI_API_KEY || ''
   );
 
-  // AI MC Live Host (Real-time Gemini Live Native Audio WebSocket + Credit Protections + Auto-Ducking)
+  const isAnyDeckPlaying = Boolean(deckA?.isPlaying || deckB?.isPlaying);
+
+  // AI MC Live Host (Real-time Gemini Live Native Audio WebSocket + 3D Lip-Sync Avatar + Auto-Ducking)
   const aiMC = useAIMC({
     djName: djDisplayName,
     hostHandle: tikTokHostHandleForMC,
     geminiApiKey,
     isModalOpen: showAIMCModal,
     isTikTokConnected: isTikTokConnectedForMC,
+    isMusicPlaying: isAnyDeckPlaying,
     currentTrack: activePlayingTrack,
     onDuckMusic: setTalkoverDuck,
   });
+
+  const handlePopOutAvatarWindow = useCallback(() => {
+    if (window.electronAPI?.openAvatarWindow) {
+      void window.electronAPI.openAvatarWindow();
+      return;
+    }
+    const base = `${window.location.origin}${window.location.pathname}`;
+    window.open(
+      `${base}#/avatar-stage`,
+      'playmyjam_mc_avatar',
+      'width=480,height=620,resizable=yes,menubar=no,toolbar=no,location=no,status=no'
+    );
+  }, []);
 
   const tiktokLive = useTikTokLive({
     songs: djSongs || [],
@@ -720,13 +737,15 @@ const VirtualDJ = () => {
           onLoadToDeckB={handleManualLoadDeckB}
         />
 
-        {/* AI MC Studio Modal (Zimbabwean Hype MC + Gemini AI Voice + Offline Song Request Simulator) */}
+        {/* AI MC Studio Modal (Zimbabwean Hype MC + Gemini AI Voice + 3D Custom Avatar Studio) */}
         <AIMCModal
           isOpen={showAIMCModal}
           onClose={() => setShowAIMCModal(false)}
           aiMC={aiMC}
           isTikTokConnected={tiktokLive.isConnected}
+          isMusicPlaying={isAnyDeckPlaying}
           onOpenTikTokModal={handleOpenTikTokModal}
+          onPopOutAvatarWindow={handlePopOutAvatarWindow}
           onSimulateRequestComment={(viewerName, comment, grantVipCoins) => {
             if (!aiMC.config.enabled) {
               aiMC.updateConfig({ enabled: true });
@@ -746,6 +765,15 @@ const VirtualDJ = () => {
           }}
           activeRequestNotice={tiktokLive.lastRequestNotice?.message || ''}
           searchingQueries={tiktokLive.searchingQueries}
+        />
+
+        {/* Floating Dockable 3D AI MC Avatar Stage (pauses GPU render while MC Studio preview is open) */}
+        <FloatingAIMCAvatar
+          aiMC={aiMC}
+          isMusicPlaying={isAnyDeckPlaying}
+          isSuspended={showAIMCModal}
+          onOpenSettings={() => setShowAIMCModal(true)}
+          onPopOutWindow={handlePopOutAvatarWindow}
         />
 
         {/* Pioneer DJ & MIDI Hardware + 4-Ch Audio / Headphone Cue Modal */}

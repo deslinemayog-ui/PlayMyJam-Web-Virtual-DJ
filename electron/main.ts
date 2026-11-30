@@ -16,7 +16,41 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 let mainWindow: BrowserWindow | null = null;
+let avatarWindow: BrowserWindow | null = null;
 const tiktokManager = new TikTokLiveManager(() => mainWindow?.webContents ?? null);
+
+function openAvatarStageWindow() {
+  if (avatarWindow && !avatarWindow.isDestroyed()) {
+    avatarWindow.focus();
+    return;
+  }
+
+  avatarWindow = new BrowserWindow({
+    width: 480,
+    height: 620,
+    minWidth: 280,
+    minHeight: 320,
+    title: 'PlayMyJam 3D AI MC Avatar — OBS / TikTok Stage',
+    icon: path.join(__dirname, '../public/playIcon.png'),
+    backgroundColor: '#0f1024',
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      preload: path.join(__dirname, 'preload.cjs'),
+    },
+  });
+
+  const VITE_DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL;
+  if (VITE_DEV_SERVER_URL) {
+    avatarWindow.loadURL(`${VITE_DEV_SERVER_URL}#/avatar-stage`);
+  } else {
+    avatarWindow.loadFile(path.join(__dirname, '../dist/index.html'), { hash: 'avatar-stage' });
+  }
+
+  avatarWindow.on('closed', () => {
+    avatarWindow = null;
+  });
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -43,6 +77,10 @@ function createWindow() {
 
   mainWindow.on('closed', () => {
     void tiktokManager.disconnect();
+    if (avatarWindow && !avatarWindow.isDestroyed()) {
+      avatarWindow.close();
+      avatarWindow = null;
+    }
     mainWindow = null;
   });
 }
@@ -568,6 +606,11 @@ function parseLocalArtistTitle(entry: Record<string, unknown>): { artist: string
       }
     }
   );
+
+  ipcMain.handle('open-avatar-window', () => {
+    openAvatarStageWindow();
+    return { success: true };
+  });
 
   createWindow();
   setupAutoUpdater();

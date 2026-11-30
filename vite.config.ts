@@ -79,6 +79,9 @@ export default defineConfig(({ mode }) => ({
           if (id.includes('@radix-ui') || id.includes('lucide-react') || id.includes('sonner')) {
             return 'ui-vendor';
           }
+          if (id.includes('three') || id.includes('@pixiv/three-vrm')) {
+            return 'three-vendor';
+          }
         },
       },
     },

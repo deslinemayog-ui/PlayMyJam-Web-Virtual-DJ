@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   Mic,
@@ -15,11 +15,24 @@ import {
   Trash2,
   AlertCircle,
   SlidersHorizontal,
+  Box,
+  Upload,
+  Link2,
+  ExternalLink,
+  CheckCircle2,
+  Camera,
+  ChevronDown,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
+import AIMCAvatar3D, { type AvatarModelStatus } from '@/components/virtualDJ/AIMCAvatar3D';
 import type { useAIMC } from '@/hooks/useAIMC';
 import type { AIMCAccent, AIMCEnergy, AIMCVoiceName } from '@/lib/playServerApi';
+import {
+  STARTER_VRM_AVATARS,
+  type AvatarBackdropMode,
+  type AvatarCameraFraming,
+} from '@/lib/avatarStore';
 
 type AIMCController = ReturnType<typeof useAIMC>;
 
@@ -28,11 +41,28 @@ interface AIMCModalProps {
   onClose: () => void;
   aiMC: AIMCController;
   isTikTokConnected: boolean;
+  isMusicPlaying?: boolean;
   onOpenTikTokModal: () => void;
+  onPopOutAvatarWindow?: () => void;
   onSimulateRequestComment?: (viewerName: string, comment: string, grantVipCoins: number) => void;
   activeRequestNotice?: string;
   searchingQueries?: string[];
 }
+
+const AVATAR_BACKDROPS: Array<{ value: AvatarBackdropMode; label: string }> = [
+  { value: 'club', label: 'Club Neon' },
+  { value: 'green', label: 'Green Screen' },
+  { value: 'blue', label: 'Blue Screen' },
+  { value: 'dark', label: 'Studio Dark' },
+];
+
+const AVATAR_FRAMINGS: Array<{ value: AvatarCameraFraming; label: string }> = [
+  { value: 'closeup', label: 'Close-Up' },
+  { value: 'bust', label: 'Bust' },
+  { value: 'upper', label: 'Upper Body' },
+];
+
+const AVATAR_ACCENT_SWATCHES = ['#f59e0b', '#a855f7', '#06b6d4', '#ec4899', '#10b981'];
 
 const ACCENT_OPTIONS: Array<{ value: AIMCAccent; label: string }> = [
   { value: 'zim', label: 'Zimbabwean (Zim Hype)' },
@@ -77,7 +107,9 @@ const AIMCModal: React.FC<AIMCModalProps> = ({
   onClose,
   aiMC,
   isTikTokConnected,
+  isMusicPlaying = false,
   onOpenTikTokModal,
+  onPopOutAvatarWindow,
   onSimulateRequestComment,
   activeRequestNotice = '',
   searchingQueries = [],
@@ -86,6 +118,25 @@ const AIMCModal: React.FC<AIMCModalProps> = ({
   const [testViewerName, setTestViewerName] = useState('Jossy');
   const [simulatedComment, setSimulatedComment] = useState('');
   const [includeTestCoins, setIncludeTestCoins] = useState(true);
+  const [avatarUrlInput, setAvatarUrlInput] = useState(aiMC.avatarConfig.customUrl || '');
+  const [avatarUploadError, setAvatarUploadError] = useState<string | null>(null);
+  const [avatarStatusHint, setAvatarStatusHint] = useState<string | null>(null);
+  const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
+  const [showAdvanced3D, setShowAdvanced3D] = useState(
+    aiMC.avatarConfig.sourceType === 'file' || aiMC.avatarConfig.sourceType === 'url'
+  );
+  const [avatarModelStatus, setAvatarModelStatus] = useState<AvatarModelStatus>({
+    loading: false,
+    error: null,
+    label: 'Built-in 3D Zim MC',
+    hasLipSyncMorphs: true,
+  });
+  const avatarPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const avatarFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setAvatarUrlInput(aiMC.avatarConfig.customUrl || '');
+  }, [aiMC.avatarConfig.customUrl]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -98,7 +149,77 @@ const AIMCModal: React.FC<AIMCModalProps> = ({
 
   if (!isOpen) return null;
 
-  const { config, updateConfig } = aiMC;
+  const { config, updateConfig, avatarConfig, updateAvatarConfig } = aiMC;
+
+  const handleAvatarPhotoSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    if (!file.type.startsWith('image/') && !/\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name)) {
+      setAvatarUploadError('Please choose a normal photo file (JPG, PNG, or WebP).');
+      return;
+    }
+    if (file.size > 25 * 1024 * 1024) {
+      setAvatarUploadError('Photo is larger than 25 MB. Please pick a smaller image.');
+      return;
+    }
+
+    setAvatarUploadError(null);
+    setAvatarStatusHint('Detecting face, mouth & eyes for real-time lip-sync...');
+    setIsUploadingAvatar(true);
+    try {
+      const faceRig = await aiMC.uploadCustomAvatarPhoto(file);
+      setAvatarStatusHint(
+        faceRig.detected
+          ? 'Face, mouth & eyes detected! Click Join or Hype above to see your photo talk.'
+          : 'Photo loaded! No human face landmarks found, so animated beat motion is active.'
+      );
+    } catch (err) {
+      setAvatarStatusHint(null);
+      setAvatarUploadError(err instanceof Error ? err.message : 'Failed to load photo.');
+    } finally {
+      setIsUploadingAvatar(false);
+    }
+  };
+
+  const handleAvatarFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    if (!/\.(glb|vrm|gltf)$/i.test(file.name)) {
+      setAvatarUploadError('Please choose a 3D model file (.glb, .vrm, or .gltf).');
+      return;
+    }
+    if (file.size > 60 * 1024 * 1024) {
+      setAvatarUploadError('3D file is larger than 60 MB.');
+      return;
+    }
+
+    setAvatarUploadError(null);
+    setAvatarStatusHint(null);
+    setIsUploadingAvatar(true);
+    try {
+      await aiMC.uploadCustomAvatarFile(file);
+    } catch (err) {
+      setAvatarUploadError(err instanceof Error ? err.message : 'Failed to save 3D avatar file.');
+    } finally {
+      setIsUploadingAvatar(false);
+    }
+  };
+
+  const handleApplyAvatarUrl = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = avatarUrlInput.trim();
+    if (!trimmed) return;
+    if (!/^https?:\/\//i.test(trimmed)) {
+      setAvatarUploadError('Enter a valid https:// URL to a .glb or .vrm 3D avatar.');
+      return;
+    }
+    setAvatarUploadError(null);
+    aiMC.applyCustomAvatarUrl(trimmed);
+  };
 
   const handleSpeakCustom = (e: React.FormEvent) => {
     e.preventDefault();
@@ -450,6 +571,434 @@ const AIMCModal: React.FC<AIMCModalProps> = ({
                 Announce
               </Button>
             </form>
+          </div>
+
+          {/* Live MC Avatar Studio (Upload Your Photo JPG/PNG — Real-Time 3D Talking Lip-Sync + OBS / TikTok Stage) */}
+          <div className="rounded-xl bg-white/5 border border-purple-500/30 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Camera className="w-4 h-4 text-purple-300" />
+                <h3 className="text-xs font-montserrat-bold uppercase tracking-wider text-purple-200">
+                  Live MC Avatar
+                </h3>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/30">
+                  Real-Time Talking Photo &amp; 3D
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/35 border border-white/10">
+                  <span className="text-[11px] text-gray-200">Floating Stage</span>
+                  <Switch
+                    checked={avatarConfig.enabled}
+                    onCheckedChange={(checked) => updateAvatarConfig({ enabled: checked })}
+                    className="scale-75 data-[state=checked]:bg-emerald-500"
+                  />
+                </div>
+                {onPopOutAvatarWindow && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={onPopOutAvatarWindow}
+                    className="h-7 px-2.5 text-[11px] bg-gradient-to-r from-cyan-600 to-purple-600 hover:opacity-95 text-white font-montserrat-bold"
+                    title="Open a clean dedicated Avatar window to capture in OBS Studio or TikTok LIVE Studio"
+                  >
+                    <ExternalLink className="w-3 h-3 mr-1" />
+                    Pop Out (OBS / TikTok)
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            <div className="grid md:grid-cols-12 gap-4 items-stretch">
+              {/* Live 3D Talking Avatar Preview */}
+              <div className="md:col-span-5 flex flex-col gap-1.5">
+                <div className="relative h-64 rounded-xl overflow-hidden border border-white/15 bg-black/40">
+                  <AIMCAvatar3D
+                    config={avatarConfig}
+                    fileVersion={aiMC.avatarFileVersion}
+                    isSpeaking={aiMC.isSpeaking}
+                    isGenerating={aiMC.isGenerating}
+                    isMusicPlaying={isMusicPlaying}
+                    currentEventType={aiMC.currentEventType}
+                    currentLine={aiMC.currentLine}
+                    mcName={config.mcName}
+                    getMouthTelemetry={aiMC.getMouthTelemetry}
+                    onModelStatusChange={setAvatarModelStatus}
+                    className="w-full h-full"
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2 px-1 text-[10px]">
+                  <span className="text-gray-300 truncate">{avatarModelStatus.label}</span>
+                  <span
+                    className={`inline-flex items-center gap-1 flex-shrink-0 font-semibold ${
+                      avatarModelStatus.hasLipSyncMorphs ? 'text-emerald-300' : 'text-amber-300'
+                    }`}
+                  >
+                    <CheckCircle2 className="w-3 h-3" />
+                    {avatarModelStatus.hasLipSyncMorphs ? 'Face & Lip-Sync Active' : 'Beat Motion Mode'}
+                  </span>
+                </div>
+              </div>
+
+              {/* Photo Upload Hero + Built-in 3D MC + Stage Controls */}
+              <div className="md:col-span-7 space-y-2.5 flex flex-col justify-between">
+                <div className="space-y-2">
+                  {/* Hidden Photo Input (Accepts any JPG / PNG / WebP photo!) */}
+                  <input
+                    ref={avatarPhotoInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/*"
+                    onChange={(e) => void handleAvatarPhotoSelected(e)}
+                    className="hidden"
+                  />
+
+                  {/* Primary Photo Upload Hero Card */}
+                  <div className="p-3 rounded-xl bg-gradient-to-r from-purple-500/15 via-pink-500/10 to-amber-500/15 border border-purple-400/35 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={isUploadingAvatar}
+                        onClick={() => avatarPhotoInputRef.current?.click()}
+                        className="h-8 px-3.5 text-xs bg-gradient-to-r from-purple-600 to-pink-600 hover:opacity-95 text-white font-montserrat-bold"
+                      >
+                        {isUploadingAvatar ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+                            Analyzing Face...
+                          </>
+                        ) : (
+                          <>
+                            <Camera className="w-3.5 h-3.5 mr-1.5" />
+                            {avatarConfig.customPhotoName ? 'Change Photo (JPG / PNG)' : 'Upload Your Photo (JPG / PNG)'}
+                          </>
+                        )}
+                      </Button>
+
+                      <div className="flex items-center gap-1.5">
+                        {avatarConfig.customPhotoName && (
+                          <button
+                            type="button"
+                            onClick={() => updateAvatarConfig({ sourceType: 'photo' })}
+                            className={`px-2 py-1 rounded-md text-[10px] font-semibold border transition-colors ${
+                              avatarConfig.sourceType === 'photo'
+                                ? 'bg-purple-500/30 border-purple-400 text-purple-200'
+                                : 'bg-black/35 border-white/10 text-gray-300 hover:text-white'
+                            }`}
+                          >
+                            Your Photo
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 text-[10px] text-gray-300">
+                      <span className="leading-snug">
+                        {avatarConfig.customPhotoName ? (
+                          <>
+                            Saved photo: <strong className="text-purple-200">{avatarConfig.customPhotoName}</strong> — mouth, jaw, eyes &amp; 3D head motion sync live with Gemini voice.
+                          </>
+                        ) : (
+                          'Upload any front-facing selfie, portrait, or PNG cutout — or pick one of the free 3D MC characters below!'
+                        )}
+                      </span>
+                      {avatarConfig.customPhotoName && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAvatarStatusHint(null);
+                            void aiMC.clearCustomPhoto();
+                          }}
+                          className="text-red-300 hover:text-red-200 underline flex-shrink-0"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* One-Click Free CC0 3D Starter Characters Gallery */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="text-gray-300 font-semibold">
+                        Free 3D Starter MCs (One-Click Switch)
+                      </span>
+                      <span className="text-gray-400">CC0 • Full Lip-Sync</span>
+                    </div>
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {STARTER_VRM_AVATARS.map((preset) => {
+                        const isSelected =
+                          avatarConfig.sourceType === 'preset' && avatarConfig.presetId === preset.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => {
+                              setAvatarUploadError(null);
+                              setAvatarStatusHint(null);
+                              updateAvatarConfig({
+                                sourceType: 'preset',
+                                presetId: preset.id,
+                                accentColor: preset.accentColor,
+                              });
+                            }}
+                            title={`${preset.name} — ${preset.role}`}
+                            className={`group relative rounded-lg overflow-hidden border text-left transition-all ${
+                              isSelected
+                                ? 'border-emerald-400 ring-1 ring-emerald-400/60 bg-emerald-500/15'
+                                : 'border-white/15 bg-black/40 hover:border-purple-400/60'
+                            }`}
+                          >
+                            <div className="aspect-square w-full overflow-hidden bg-black/50">
+                              <img
+                                src={preset.thumbnailPath}
+                                alt={preset.name}
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                              />
+                            </div>
+                            <div className="px-1.5 py-1 bg-black/65">
+                              <p className="text-[10px] font-montserrat-bold text-white truncate leading-tight">
+                                {preset.name}
+                              </p>
+                              <p className="text-[9px] text-gray-400 truncate leading-tight">
+                                {preset.role}
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })}
+
+                      {/* Built-in Stylized 3D Zim MC Card */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAvatarUploadError(null);
+                          setAvatarStatusHint(null);
+                          updateAvatarConfig({
+                            sourceType: 'builtin',
+                            accentColor: '#f59e0b',
+                          });
+                        }}
+                        title="Built-in Stylized 3D Zim Hype MC"
+                        className={`group relative rounded-lg overflow-hidden border text-left transition-all flex flex-col ${
+                          avatarConfig.sourceType === 'builtin'
+                            ? 'border-amber-400 ring-1 ring-amber-400/60 bg-amber-500/15'
+                            : 'border-white/15 bg-black/40 hover:border-amber-400/60'
+                        }`}
+                      >
+                        <div className="aspect-square w-full bg-gradient-to-br from-amber-500/35 via-purple-600/35 to-indigo-900/60 flex items-center justify-center">
+                          <Mic className="w-6 h-6 text-amber-300 group-hover:scale-110 transition-transform" />
+                        </div>
+                        <div className="px-1.5 py-1 bg-black/65">
+                          <p className="text-[10px] font-montserrat-bold text-white truncate leading-tight">
+                            Zim MC
+                          </p>
+                          <p className="text-[9px] text-gray-400 truncate leading-tight">
+                            Built-in 3D
+                          </p>
+                        </div>
+                      </button>
+                    </div>
+                  </div>
+
+                  {avatarStatusHint && (
+                    <p className="text-[10px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-md px-2.5 py-1">
+                      {avatarStatusHint}
+                    </p>
+                  )}
+
+                  {avatarUploadError && (
+                    <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-md px-2 py-1">
+                      {avatarUploadError}
+                    </p>
+                  )}
+
+                  {/* Optional Collapsible Advanced 3D Model (.glb/.vrm) Loader — tucked out of the way */}
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setShowAdvanced3D((v) => !v)}
+                      className="inline-flex items-center gap-1 text-[10px] text-gray-400 hover:text-gray-200 transition-colors"
+                    >
+                      <Box className="w-3 h-3" />
+                      Advanced: use a 3D character file (.glb / .vrm) or URL
+                      <ChevronDown
+                        className={`w-3 h-3 transition-transform ${showAdvanced3D ? 'rotate-180' : ''}`}
+                      />
+                    </button>
+
+                    {showAdvanced3D && (
+                      <div className="mt-1.5 p-2.5 rounded-lg bg-black/35 border border-white/10 space-y-2">
+                        <input
+                          ref={avatarFileInputRef}
+                          type="file"
+                          accept=".glb,.vrm,.gltf"
+                          onChange={(e) => void handleAvatarFileSelected(e)}
+                          className="hidden"
+                        />
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={isUploadingAvatar}
+                            onClick={() => avatarFileInputRef.current?.click()}
+                            className="h-6 px-2.5 text-[10px] bg-white/10 hover:bg-white/20 text-white"
+                          >
+                            <Upload className="w-3 h-3 mr-1" />
+                            Upload .glb / .vrm
+                          </Button>
+                          {avatarConfig.customFileName && (
+                            <button
+                              type="button"
+                              onClick={() => void aiMC.clearCustomAvatar()}
+                              className="text-[10px] text-red-300 underline"
+                            >
+                              Remove {avatarConfig.customFileName}
+                            </button>
+                          )}
+                        </div>
+                        <form onSubmit={handleApplyAvatarUrl} className="flex items-center gap-1.5">
+                          <Link2 className="w-3.5 h-3.5 text-cyan-300 flex-shrink-0" />
+                          <input
+                            type="url"
+                            value={avatarUrlInput}
+                            onChange={(e) => setAvatarUrlInput(e.target.value)}
+                            placeholder="https://models.readyplayer.me/your-id.glb"
+                            className="flex-1 px-2 py-1 rounded bg-black/55 border border-white/15 text-[11px] text-white placeholder-gray-500 focus:outline-none focus:border-cyan-400"
+                          />
+                          <Button
+                            type="submit"
+                            size="sm"
+                            disabled={!avatarUrlInput.trim()}
+                            className="h-6 px-2.5 text-[10px] bg-cyan-600 hover:bg-cyan-500 text-white flex-shrink-0"
+                          >
+                            Load URL
+                          </Button>
+                        </form>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Backdrop (OBS Chroma Key) + Camera Framing */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] text-gray-400 mb-1">
+                      Backdrop / OBS Chroma Key
+                    </label>
+                    <div className="grid grid-cols-2 gap-1">
+                      {AVATAR_BACKDROPS.map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => updateAvatarConfig({ backdrop: opt.value })}
+                          className={`py-1 rounded text-[10px] font-semibold border transition-colors ${
+                            avatarConfig.backdrop === opt.value
+                              ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                              : 'bg-black/35 border-white/10 text-gray-400 hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div>
+                      <label className="block text-[10px] text-gray-400 mb-1">Camera Framing</label>
+                      <div className="grid grid-cols-3 gap-1">
+                        {AVATAR_FRAMINGS.map((opt) => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => updateAvatarConfig({ framing: opt.value })}
+                            className={`py-1 rounded text-[10px] font-semibold border transition-colors ${
+                              avatarConfig.framing === opt.value
+                                ? 'bg-purple-500/25 border-purple-400 text-purple-200'
+                                : 'bg-black/35 border-white/10 text-gray-400 hover:text-white'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between pt-0.5">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[10px] text-gray-400">Glow:</span>
+                        {AVATAR_ACCENT_SWATCHES.map((hex) => (
+                          <button
+                            key={hex}
+                            type="button"
+                            onClick={() => updateAvatarConfig({ accentColor: hex })}
+                            className={`w-4 h-4 rounded-full border-2 transition-transform ${
+                              avatarConfig.accentColor === hex
+                                ? 'border-white scale-115'
+                                : 'border-transparent opacity-70 hover:opacity-100'
+                            }`}
+                            style={{ backgroundColor: hex }}
+                            title={hex}
+                          />
+                        ))}
+                      </div>
+
+                      <label className="inline-flex items-center gap-1.5 text-[10px] text-gray-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={avatarConfig.showSubtitles}
+                          onChange={(e) => updateAvatarConfig({ showSubtitles: e.target.checked })}
+                          className="rounded accent-cyan-400"
+                        />
+                        Captions
+                      </label>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Lip-Sync Sensitivity & Beat Head-Bob Sliders */}
+                <div className="grid grid-cols-2 gap-2.5 pt-1 border-t border-white/10">
+                  <div>
+                    <div className="flex justify-between text-[10px] mb-0.5">
+                      <span className="text-gray-300">Lip-Sync Sensitivity</span>
+                      <span className="text-white font-semibold tabular-nums">
+                        {avatarConfig.lipSyncSensitivity}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="50"
+                      max="200"
+                      value={avatarConfig.lipSyncSensitivity}
+                      onChange={(e) =>
+                        updateAvatarConfig({ lipSyncSensitivity: Number(e.target.value) })
+                      }
+                      className="w-full h-1.5 bg-gray-700 rounded-lg cursor-pointer"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[10px] mb-0.5">
+                      <span className="text-gray-300">DJ Head-Bob Energy</span>
+                      <span className="text-white font-semibold tabular-nums">
+                        {avatarConfig.headBobIntensity}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0"
+                      max="100"
+                      value={avatarConfig.headBobIntensity}
+                      onChange={(e) =>
+                        updateAvatarConfig({ headBobIntensity: Number(e.target.value) })
+                      }
+                      className="w-full h-1.5 bg-gray-700 rounded-lg cursor-pointer"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
 
           {/* 2-Column Configuration + Transcript */}

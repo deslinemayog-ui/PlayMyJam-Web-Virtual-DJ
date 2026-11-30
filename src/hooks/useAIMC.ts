@@ -10,7 +10,20 @@ import {
 import {
   GeminiLiveMCClient,
   type GeminiLiveSessionConfig,
+  type LiveMouthTelemetry,
 } from '@/lib/geminiLiveMC';
+import {
+  clearCustomAvatarBlob,
+  clearCustomAvatarPhoto,
+  createAvatarSyncChannel,
+  loadSavedAvatarConfig,
+  normalizeAvatarModelUrl,
+  saveAvatarConfig,
+  saveCustomAvatarBlob,
+  saveCustomAvatarPhoto,
+  type AIMCAvatarConfig,
+} from '@/lib/avatarStore';
+import { detectPhotoFaceRig, type PhotoFaceRig } from '@/lib/photoFaceDetector';
 import type {
   TikTokChatEvent,
   TikTokGiftEvent,
@@ -90,6 +103,7 @@ export interface UseAIMCParams {
   geminiApiKey?: string;
   isModalOpen?: boolean;
   isTikTokConnected?: boolean;
+  isMusicPlaying?: boolean;
   currentTrack?: { id?: string; title: string; artist: string } | null;
   onDuckMusic?: (active: boolean, duckPercent?: number) => void;
 }
@@ -336,10 +350,13 @@ export const useAIMC = ({
   geminiApiKey = '',
   isModalOpen = false,
   isTikTokConnected = false,
+  isMusicPlaying = false,
   currentTrack = null,
   onDuckMusic,
 }: UseAIMCParams = {}) => {
   const [config, setConfig] = useState<AIMCConfig>(() => loadSavedAIMCConfig());
+  const [avatarConfig, setAvatarConfig] = useState<AIMCAvatarConfig>(() => loadSavedAvatarConfig());
+  const [avatarFileVersion, setAvatarFileVersion] = useState(0);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const [currentLine, setCurrentLine] = useState<string>('');
@@ -519,7 +536,25 @@ export const useAIMC = ({
   }, [setMusicDuck]);
 
   const playBase64Audio = useCallback(
-    (base64: string, mimeType: string): Promise<void> => {
+    async (base64: string, mimeType: string): Promise<void> => {
+      // Prefer decoding through GeminiLiveMCClient's Web Audio graph so the 3D avatar
+      // gets identical 60fps real-time frequency lip-sync on REST Gemini TTS fallback too.
+      const liveClient = liveClientRef.current;
+      if (liveClient) {
+        try {
+          const binary = window.atob(base64);
+          const bytes = new Uint8Array(binary.length);
+          for (let i = 0; i < binary.length; i++) {
+            bytes[i] = binary.charCodeAt(i);
+          }
+          liveClient.setVolume(configRef.current.mcVolume);
+          await liveClient.playEncodedAudio(bytes.buffer);
+          return;
+        } catch {
+          // Fall back to standard HTML5 Audio element if browser cannot decode format
+        }
+      }
+
       return new Promise((resolve, reject) => {
         try {
           const blobUrl = base64ToBlobUrl(base64, mimeType);
@@ -1368,6 +1403,241 @@ export const useAIMC = ({
     recentLinesRef.current = [];
   }, []);
 
+  // --- 3D Custom Avatar Config, IndexedDB Upload & Pop-Out BroadcastChannel Sync ---
+  const avatarConfigRef = useRef<AIMCAvatarConfig>(avatarConfig);
+  const avatarFileVersionRef = useRef<number>(avatarFileVersion);
+  const avatarChannelRef = useRef<BroadcastChannel | null>(null);
+  const isSpeakingRef = useRef<boolean>(isSpeaking);
+  const isGeneratingRef = useRef<boolean>(isGenerating);
+  const currentEventTypeRef = useRef<AIMCEventType | null>(currentEventType);
+  const currentLineRef = useRef<string>(currentLine);
+  const isMusicPlayingRef = useRef<boolean>(isMusicPlaying);
+
+  avatarConfigRef.current = avatarConfig;
+  avatarFileVersionRef.current = avatarFileVersion;
+  isSpeakingRef.current = isSpeaking;
+  isGeneratingRef.current = isGenerating;
+  currentEventTypeRef.current = currentEventType;
+  currentLineRef.current = currentLine;
+  isMusicPlayingRef.current = isMusicPlaying;
+
+  const getMouthTelemetry = useCallback((): LiveMouthTelemetry => {
+    return (
+      liveClientRef.current?.getMouthTelemetry() || {
+        rms: 0,
+        low: 0,
+        mid: 0,
+        high: 0,
+        active: false,
+      }
+    );
+  }, []);
+
+  const updateAvatarConfig = useCallback((patch: Partial<AIMCAvatarConfig>) => {
+    setAvatarConfig((prev) => {
+      const next: AIMCAvatarConfig = {
+        ...prev,
+        ...patch,
+      };
+      avatarConfigRef.current = next;
+      saveAvatarConfig(next);
+      avatarChannelRef.current?.postMessage({
+        type: 'config',
+        config: next,
+        fileVersion: avatarFileVersionRef.current,
+      });
+      return next;
+    });
+  }, []);
+
+  const uploadCustomAvatarPhoto = useCallback(async (file: File): Promise<PhotoFaceRig> => {
+    const faceRig = await detectPhotoFaceRig(file);
+    await saveCustomAvatarPhoto(file, file.name, faceRig);
+    const nextVersion = avatarFileVersionRef.current + 1;
+    avatarFileVersionRef.current = nextVersion;
+    setAvatarFileVersion(nextVersion);
+
+    setAvatarConfig((prev) => {
+      const next: AIMCAvatarConfig = {
+        ...prev,
+        enabled: true,
+        sourceType: 'photo',
+        customPhotoName: file.name,
+      };
+      avatarConfigRef.current = next;
+      saveAvatarConfig(next);
+      avatarChannelRef.current?.postMessage({
+        type: 'config',
+        config: next,
+        fileVersion: nextVersion,
+      });
+      return next;
+    });
+
+    return faceRig;
+  }, []);
+
+  const clearCustomPhoto = useCallback(async () => {
+    await clearCustomAvatarPhoto();
+    const nextVersion = avatarFileVersionRef.current + 1;
+    avatarFileVersionRef.current = nextVersion;
+    setAvatarFileVersion(nextVersion);
+
+    setAvatarConfig((prev) => {
+      const next: AIMCAvatarConfig = {
+        ...prev,
+        sourceType: 'builtin',
+        customPhotoName: '',
+      };
+      avatarConfigRef.current = next;
+      saveAvatarConfig(next);
+      avatarChannelRef.current?.postMessage({
+        type: 'config',
+        config: next,
+        fileVersion: nextVersion,
+      });
+      return next;
+    });
+  }, []);
+
+  const uploadCustomAvatarFile = useCallback(async (file: File): Promise<void> => {
+    await saveCustomAvatarBlob(file, file.name);
+    const nextVersion = avatarFileVersionRef.current + 1;
+    avatarFileVersionRef.current = nextVersion;
+    setAvatarFileVersion(nextVersion);
+
+    setAvatarConfig((prev) => {
+      const next: AIMCAvatarConfig = {
+        ...prev,
+        enabled: true,
+        sourceType: 'file',
+        customFileName: file.name,
+      };
+      avatarConfigRef.current = next;
+      saveAvatarConfig(next);
+      avatarChannelRef.current?.postMessage({
+        type: 'config',
+        config: next,
+        fileVersion: nextVersion,
+      });
+      return next;
+    });
+  }, []);
+
+  const applyCustomAvatarUrl = useCallback((rawUrl: string) => {
+    const normalized = normalizeAvatarModelUrl(rawUrl);
+    if (!normalized) return;
+    setAvatarConfig((prev) => {
+      const next: AIMCAvatarConfig = {
+        ...prev,
+        enabled: true,
+        sourceType: 'url',
+        customUrl: normalized,
+      };
+      avatarConfigRef.current = next;
+      saveAvatarConfig(next);
+      avatarChannelRef.current?.postMessage({
+        type: 'config',
+        config: next,
+        fileVersion: avatarFileVersionRef.current,
+      });
+      return next;
+    });
+  }, []);
+
+  const clearCustomAvatar = useCallback(async () => {
+    await clearCustomAvatarBlob();
+    const nextVersion = avatarFileVersionRef.current + 1;
+    avatarFileVersionRef.current = nextVersion;
+    setAvatarFileVersion(nextVersion);
+
+    setAvatarConfig((prev) => {
+      const next: AIMCAvatarConfig = {
+        ...prev,
+        sourceType: 'builtin',
+        customFileName: '',
+      };
+      avatarConfigRef.current = next;
+      saveAvatarConfig(next);
+      avatarChannelRef.current?.postMessage({
+        type: 'config',
+        config: next,
+        fileVersion: nextVersion,
+      });
+      return next;
+    });
+  }, []);
+
+  // BroadcastChannel bridge so a popped-out OBS / TikTok LIVE Studio Avatar Window stays 60fps synced
+  useEffect(() => {
+    const channel = createAvatarSyncChannel();
+    if (!channel) return;
+    avatarChannelRef.current = channel;
+
+    const pushCurrentState = () => {
+      channel.postMessage({
+        type: 'telemetry',
+        telemetry: getMouthTelemetry(),
+        isSpeaking: isSpeakingRef.current,
+        isGenerating: isGeneratingRef.current,
+        eventType: currentEventTypeRef.current,
+        currentLine: currentLineRef.current,
+        mcName: configRef.current.mcName,
+        isMusicPlaying: isMusicPlayingRef.current,
+        timestamp: Date.now(),
+      });
+    };
+
+    channel.onmessage = (ev) => {
+      if (ev.data?.type === 'hello') {
+        channel.postMessage({
+          type: 'config',
+          config: avatarConfigRef.current,
+          fileVersion: avatarFileVersionRef.current,
+        });
+        pushCurrentState();
+      }
+    };
+
+    // Stream live mouth telemetry at ~30fps while speaking (and gentle 4fps heartbeat when idle)
+    let tickCount = 0;
+    const syncTimer = setInterval(() => {
+      tickCount++;
+      if (isSpeakingRef.current || isGeneratingRef.current || tickCount % 8 === 0) {
+        pushCurrentState();
+      }
+    }, 33);
+
+    return () => {
+      clearInterval(syncTimer);
+      channel.close();
+      avatarChannelRef.current = null;
+    };
+  }, [getMouthTelemetry]);
+
+  // Push immediate state transitions to pop-out window without waiting for interval tick
+  useEffect(() => {
+    avatarChannelRef.current?.postMessage({
+      type: 'telemetry',
+      telemetry: getMouthTelemetry(),
+      isSpeaking,
+      isGenerating,
+      eventType: currentEventType,
+      currentLine,
+      mcName: config.mcName,
+      isMusicPlaying,
+      timestamp: Date.now(),
+    });
+  }, [
+    getMouthTelemetry,
+    isSpeaking,
+    isGenerating,
+    currentEventType,
+    currentLine,
+    config.mcName,
+    isMusicPlaying,
+  ]);
+
   // Cleanup on unmount
   useEffect(() => {
     return () => {
@@ -1382,6 +1652,15 @@ export const useAIMC = ({
   return {
     config,
     updateConfig,
+    avatarConfig,
+    updateAvatarConfig,
+    avatarFileVersion,
+    uploadCustomAvatarPhoto,
+    clearCustomPhoto,
+    uploadCustomAvatarFile,
+    applyCustomAvatarUrl,
+    clearCustomAvatar,
+    getMouthTelemetry,
     isSpeaking,
     isGenerating,
     currentLine,

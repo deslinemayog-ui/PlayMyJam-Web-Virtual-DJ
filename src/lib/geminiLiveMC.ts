@@ -24,6 +24,14 @@ export interface GeminiLiveTurnResult {
   receivedAudio: boolean;
 }
 
+export interface LiveMouthTelemetry {
+  rms: number;
+  low: number;
+  mid: number;
+  high: number;
+  active: boolean;
+}
+
 const LIVE_MODELS = [
   'models/gemini-3.1-flash-live-preview',
   'models/gemini-3.8-live',
@@ -119,8 +127,12 @@ export class GeminiLiveMCClient {
   private idleSleepTimer: ReturnType<typeof setTimeout> | null = null;
   private onConnectionStateChange?: (connected: boolean, model?: string) => void;
 
-  // Web Audio real-time 24 kHz PCM streamer
+  // Web Audio real-time 24 kHz PCM streamer + volume-independent lip-sync AnalyserNode
   private audioCtx: AudioContext | null = null;
+  private preGainNode: GainNode | null = null;
+  private analyserNode: AnalyserNode | null = null;
+  private freqData: Uint8Array<ArrayBuffer> | null = null;
+  private timeData: Uint8Array<ArrayBuffer> | null = null;
   private gainNode: GainNode | null = null;
   private activeSources = new Set<AudioBufferSourceNode>();
   private nextPlayTime = 0;
@@ -160,14 +172,109 @@ export class GeminiLiveMCClient {
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.audioCtx = new AudioCtx({ sampleRate: 24000 });
+      this.preGainNode = this.audioCtx.createGain();
+      this.preGainNode.gain.value = 1;
+      this.analyserNode = this.audioCtx.createAnalyser();
+      this.analyserNode.fftSize = 512;
+      this.analyserNode.smoothingTimeConstant = 0.42;
+      this.freqData = new Uint8Array(new ArrayBuffer(this.analyserNode.frequencyBinCount));
+      this.timeData = new Uint8Array(new ArrayBuffer(this.analyserNode.fftSize));
+
       this.gainNode = this.audioCtx.createGain();
       this.gainNode.gain.value = this.volume;
+
+      // Split signal: unity pre-gain feeds lip-sync analyser even if DJ turns MC volume down
+      this.preGainNode.connect(this.analyserNode);
+      this.preGainNode.connect(this.gainNode);
       this.gainNode.connect(this.audioCtx.destination);
     }
     if (this.audioCtx.state === 'suspended') {
       this.audioCtx.resume().catch(() => {});
     }
     return this.audioCtx;
+  }
+
+  /**
+   * Plays an encoded WAV/MP3 ArrayBuffer through the same Web Audio analyser graph
+   * so REST Gemini TTS fallback gets the exact same 60fps real-time 3D lip-sync.
+   */
+  public playEncodedAudio(arrayBuffer: ArrayBuffer): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const ctx = this.ensureAudioContext();
+      if (!this.preGainNode) {
+        reject(new Error('Audio graph unavailable'));
+        return;
+      }
+
+      ctx
+        .decodeAudioData(arrayBuffer.slice(0))
+        .then((decoded) => {
+          if (!this.preGainNode) {
+            resolve();
+            return;
+          }
+          const source = ctx.createBufferSource();
+          source.buffer = decoded;
+          source.connect(this.preGainNode);
+          this.activeSources.add(source);
+          source.onended = () => {
+            this.activeSources.delete(source);
+            try {
+              source.disconnect();
+            } catch {
+              // ignore
+            }
+            resolve();
+          };
+          source.start(0);
+        })
+        .catch(reject);
+    });
+  }
+
+  /**
+   * Synchronous zero-allocation real-time vocal amplitude & formant bands for 60fps 3D lip-sync.
+   */
+  public getMouthTelemetry(): LiveMouthTelemetry {
+    if (
+      !this.analyserNode ||
+      !this.audioCtx ||
+      this.activeSources.size === 0 ||
+      !this.freqData ||
+      !this.timeData
+    ) {
+      return { rms: 0, low: 0, mid: 0, high: 0, active: false };
+    }
+
+    this.analyserNode.getByteTimeDomainData(this.timeData);
+    let sumSq = 0;
+    for (let i = 0; i < this.timeData.length; i++) {
+      const v = (this.timeData[i] - 128) / 128;
+      sumSq += v * v;
+    }
+    const rawRms = Math.sqrt(sumSq / this.timeData.length);
+    const rms = Math.min(1, Math.max(0, (rawRms - 0.015) * 4.2));
+
+    this.analyserNode.getByteFrequencyData(this.freqData);
+    const binHz = this.audioCtx.sampleRate / this.analyserNode.fftSize;
+    const bandAvg = (minHz: number, maxHz: number): number => {
+      const start = Math.max(1, Math.floor(minHz / binHz));
+      const end = Math.min(this.freqData!.length - 1, Math.ceil(maxHz / binHz));
+      if (end <= start) return 0;
+      let sum = 0;
+      for (let i = start; i <= end; i++) {
+        sum += this.freqData![i];
+      }
+      return Math.min(1, sum / ((end - start + 1) * 185));
+    };
+
+    return {
+      rms,
+      low: bandAvg(140, 620),
+      mid: bandAvg(620, 1900),
+      high: bandAvg(1900, 5200),
+      active: true,
+    };
   }
 
   private stopScheduledAudio(): void {
@@ -232,7 +339,7 @@ export class GeminiLiveMCClient {
 
   private schedulePcmChunk(base64Data: string, mimeType?: string): void {
     const ctx = this.ensureAudioContext();
-    if (!this.gainNode) return;
+    if (!this.preGainNode) return;
 
     const rateMatch = String(mimeType || '').match(/rate=(\d+)/i);
     const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
@@ -244,7 +351,7 @@ export class GeminiLiveMCClient {
 
     const source = ctx.createBufferSource();
     source.buffer = buffer;
-    source.connect(this.gainNode);
+    source.connect(this.preGainNode);
 
     const now = ctx.currentTime;
     // Small 45ms jitter cushion on the very first chunk so streaming playback stays glitch-free
@@ -572,6 +679,10 @@ export class GeminiLiveMCClient {
       this.audioCtx.close().catch(() => {});
     }
     this.audioCtx = null;
+    this.preGainNode = null;
+    this.analyserNode = null;
+    this.freqData = null;
+    this.timeData = null;
     this.gainNode = null;
   }
 }

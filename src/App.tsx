@@ -10,6 +10,7 @@ import { AuthProvider, useAuth } from './contexts/AuthContext';
 import Index from "./pages/Index";
 
 const VirtualDJ = lazy(() => import("./pages/VirtualDJ"));
+const AvatarStage = lazy(() => import("./pages/AvatarStage"));
 const PerformanceTest = lazy(() => import("./components/test/PerformanceTest"));
 const TermsAndConditions = lazy(() => import("./pages/TermsAndConditions"));
 const PrivacyPolicy = lazy(() => import("./pages/PrivacyPolicy"));
@@ -47,6 +48,7 @@ const App = () => (
               <Routes>
                 <Route path="/" element={<Index />} />
                 <Route path="/virtual-dj" element={<VirtualDJ />} />
+                <Route path="/avatar-stage" element={<AvatarStage />} />
                 <Route path="/performance-test" element={<PerformanceTest />} />
                 <Route path="/terms" element={<TermsAndConditions />} />
                 <Route path="/privacy" element={<PrivacyPolicy />} />

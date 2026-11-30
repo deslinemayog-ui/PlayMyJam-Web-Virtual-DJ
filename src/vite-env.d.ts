@@ -52,6 +52,7 @@ declare global {
       storeGet: (key: string) => Promise<string | null>;
       storeSet: (key: string, value: string) => Promise<void>;
       storeDelete: (key: string) => Promise<void>;
+      openAvatarWindow?: () => Promise<{ success: boolean }>;
       checkForUpdates?: () => Promise<unknown>;
       restartAndInstallUpdate?: () => Promise<void>;
       onUpdateAvailable?: (callback: (info: unknown) => void) => () => void;
