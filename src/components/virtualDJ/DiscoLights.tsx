@@ -9,15 +9,13 @@ interface DiscoLightsProps {
   enabled?: boolean;
 }
 
-const DiscoLights: React.FC<DiscoLightsProps> = ({
+const DiscoLights: React.FC<DiscoLightsProps> = React.memo(({
   isPlaying,
   deckId,
   children,
   className = '',
   enabled = true
 }) => {
-  console.log(`🕺 DiscoLights - Deck ${deckId}: enabled=${enabled}, playing=${isPlaying}`);
-
   // Don't render if disabled or not playing
   if (!enabled || !isPlaying) {
     return <div className={className}>{children}</div>;
@@ -29,7 +27,7 @@ const DiscoLights: React.FC<DiscoLightsProps> = ({
 
   const colors = deckId === 'A' ? deckAColors : deckBColors;
 
-  // Create 4 floating icons (2 stars, 2 music notes) - 24px size
+  // Create 4 floating icons (2 stars, 2 music notes) - pure GPU transform/opacity (no per-frame filter blur)
   const icons = [
     { Icon: Star, position: 'top-4 left-4', delay: '0s', color: colors[0] },
     { Icon: Music, position: 'top-4 right-4', delay: '0.5s', color: colors[1] },
@@ -39,7 +37,6 @@ const DiscoLights: React.FC<DiscoLightsProps> = ({
 
   return (
     <div className={`relative ${className}`}>
-      {/* Lightweight Disco Icons - 24px size */}
       {icons.map((icon, index) => (
         <div
           key={index}
@@ -47,17 +44,16 @@ const DiscoLights: React.FC<DiscoLightsProps> = ({
           style={{
             backgroundColor: `${icon.color}20`,
             border: `1px solid ${icon.color}`,
-            animation: `discoFloat-${deckId} 2s ease-in-out infinite`,
-            animationDelay: icon.delay
+            animation: 'discoFloat 2s ease-in-out infinite',
+            animationDelay: icon.delay,
           }}
         >
           <icon.Icon
-            size={24}
+            size={20}
             style={{
               color: icon.color,
-              filter: 'drop-shadow(0 0 8px currentColor) brightness(1.5)',
-              animation: `discoSpin-${deckId} 3s linear infinite`,
-              animationDelay: icon.delay
+              animation: 'discoSpin 3s linear infinite',
+              animationDelay: icon.delay,
             }}
           />
         </div>
@@ -67,40 +63,10 @@ const DiscoLights: React.FC<DiscoLightsProps> = ({
       <div className="relative z-10 h-full">
         {children}
       </div>
-
-      {/* Lightweight CSS animations */}
-      <style jsx>{`
-        @keyframes discoSpin-${deckId} {
-          0% { transform: rotate(0deg); }
-          100% { transform: rotate(360deg); }
-        }
-
-        @keyframes discoFloat-${deckId} {
-          0%, 100% {
-            transform: translate(-50%, -50%) translateY(0px);
-            opacity: 0.8;
-          }
-          50% {
-            transform: translate(-50%, -50%) translateY(-3px);
-            opacity: 1;
-          }
-        }
-
-        /* Reduced motion support */
-        @media (prefers-reduced-motion: reduce) {
-          @keyframes discoSpin-${deckId} {
-            0% { opacity: 0.6; }
-            100% { opacity: 1; }
-          }
-
-          @keyframes discoFloat-${deckId} {
-            0% { opacity: 0.6; }
-            100% { opacity: 1; }
-          }
-        }
-      `}</style>
     </div>
   );
-};
+});
+
+DiscoLights.displayName = 'DiscoLights';
 
 export default DiscoLights;

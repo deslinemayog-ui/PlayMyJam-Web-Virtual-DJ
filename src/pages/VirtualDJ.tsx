@@ -767,11 +767,11 @@ const VirtualDJ = () => {
           searchingQueries={tiktokLive.searchingQueries}
         />
 
-        {/* Floating Dockable 3D AI MC Avatar Stage (pauses GPU render while MC Studio preview is open) */}
+        {/* Floating Dockable 3D AI MC Avatar Stage (pauses GPU render while MC Studio preview or OBS pop-out stage is open) */}
         <FloatingAIMCAvatar
           aiMC={aiMC}
           isMusicPlaying={isAnyDeckPlaying}
-          isSuspended={showAIMCModal}
+          isSuspended={showAIMCModal || aiMC.isPopOutStageOpen}
           onOpenSettings={() => setShowAIMCModal(true)}
           onPopOutWindow={handlePopOutAvatarWindow}
         />

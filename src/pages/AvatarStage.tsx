@@ -80,10 +80,25 @@ const AvatarStage: React.FC = () => {
     channel.postMessage({ type: 'hello' });
     const helloRetry = setInterval(() => {
       channel.postMessage({ type: 'hello' });
-    }, 2500);
+    }, 3000);
+
+    const handleBeforeUnload = () => {
+      try {
+        channel.postMessage({ type: 'bye' });
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
 
     return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
       clearInterval(helloRetry);
+      try {
+        channel.postMessage({ type: 'bye' });
+      } catch {
+        // ignore
+      }
       channel.close();
       document.body.style.overflow = prevOverflow;
     };
@@ -109,11 +124,12 @@ const AvatarStage: React.FC = () => {
         currentLine={currentLine}
         mcName={mcName}
         externalTelemetryRef={externalTelemetryRef}
+        allowBackgroundRender={true}
         className="w-full h-full"
       />
 
       {/* Hover-Only OBS / TikTok Stage Quick Toolbar (completely invisible when mouse leaves window!) */}
-      <div className="absolute top-3 inset-x-3 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-black/75 backdrop-blur-md border border-white/15 opacity-0 group-hover:opacity-100 transition-opacity z-30 text-[11px] text-white font-montserrat-light">
+      <div className="absolute top-3 inset-x-3 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-black/85 border border-white/15 opacity-0 group-hover:opacity-100 transition-opacity z-30 text-[11px] text-white font-montserrat-light">
         <div className="flex items-center gap-1.5">
           <span
             className={`w-2 h-2 rounded-full ${

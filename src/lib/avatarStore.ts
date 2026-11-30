@@ -79,7 +79,7 @@ export interface AIMCAvatarConfig {
 }
 
 export const DEFAULT_AVATAR_CONFIG: AIMCAvatarConfig = {
-  enabled: true,
+  enabled: false,
   sourceType: 'preset',
   presetId: 'cyberpal',
   customPhotoName: '',
@@ -129,7 +129,7 @@ export function loadSavedAvatarConfig(): AIMCAvatarConfig {
     return {
       ...DEFAULT_AVATAR_CONFIG,
       ...parsed,
-      enabled: parsed.enabled !== false,
+      enabled: parsed.enabled === true,
       sourceType: validSource,
       presetId: validPresetId,
       customPhotoName: typeof parsed.customPhotoName === 'string' ? parsed.customPhotoName : '',
@@ -361,10 +361,15 @@ export interface AvatarSyncHelloPayload {
   type: 'hello';
 }
 
+export interface AvatarSyncByePayload {
+  type: 'bye';
+}
+
 export type AvatarSyncMessage =
   | AvatarSyncTelemetryPayload
   | AvatarSyncConfigPayload
-  | AvatarSyncHelloPayload;
+  | AvatarSyncHelloPayload
+  | AvatarSyncByePayload;
 
 export function createAvatarSyncChannel(): BroadcastChannel | null {
   if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') {

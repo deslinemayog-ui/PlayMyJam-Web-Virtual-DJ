@@ -53,6 +53,7 @@ declare global {
       storeSet: (key: string, value: string) => Promise<void>;
       storeDelete: (key: string) => Promise<void>;
       openAvatarWindow?: () => Promise<{ success: boolean }>;
+      reclaimMemory?: () => Promise<void> | void;
       checkForUpdates?: () => Promise<unknown>;
       restartAndInstallUpdate?: () => Promise<void>;
       onUpdateAvailable?: (callback: (info: unknown) => void) => () => void;
@@ -76,6 +77,7 @@ declare global {
         onRoomStats: (callback: (stats: TikTokRoomStatsEvent) => void) => () => void;
       };
     };
+    gc?: () => void;
   }
 }
 

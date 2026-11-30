@@ -1404,6 +1404,15 @@ export const useAIMC = ({
   }, []);
 
   // --- 3D Custom Avatar Config, IndexedDB Upload & Pop-Out BroadcastChannel Sync ---
+  const [isPopOutStageOpen, setIsPopOutStageOpen] = useState(false);
+  const popOutConnectedRef = useRef(false);
+  const idleTelemetryRef = useRef<LiveMouthTelemetry>({
+    rms: 0,
+    low: 0,
+    mid: 0,
+    high: 0,
+    active: false,
+  });
   const avatarConfigRef = useRef<AIMCAvatarConfig>(avatarConfig);
   const avatarFileVersionRef = useRef<number>(avatarFileVersion);
   const avatarChannelRef = useRef<BroadcastChannel | null>(null);
@@ -1422,15 +1431,7 @@ export const useAIMC = ({
   isMusicPlayingRef.current = isMusicPlaying;
 
   const getMouthTelemetry = useCallback((): LiveMouthTelemetry => {
-    return (
-      liveClientRef.current?.getMouthTelemetry() || {
-        rms: 0,
-        low: 0,
-        mid: 0,
-        high: 0,
-        active: false,
-      }
-    );
+    return liveClientRef.current?.getMouthTelemetry() || idleTelemetryRef.current;
   }, []);
 
   const updateAvatarConfig = useCallback((patch: Partial<AIMCAvatarConfig>) => {
@@ -1568,13 +1569,18 @@ export const useAIMC = ({
     });
   }, []);
 
-  // BroadcastChannel bridge so a popped-out OBS / TikTok LIVE Studio Avatar Window stays 60fps synced
+  // On-demand BroadcastChannel bridge: ONLY runs the 33ms sync timer while a pop-out OBS/TikTok window is open!
   useEffect(() => {
     const channel = createAvatarSyncChannel();
     if (!channel) return;
     avatarChannelRef.current = channel;
 
+    let syncTimer: ReturnType<typeof setInterval> | null = null;
+    let disconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let tickCount = 0;
+
     const pushCurrentState = () => {
+      if (!popOutConnectedRef.current) return;
       channel.postMessage({
         type: 'telemetry',
         telemetry: getMouthTelemetry(),
@@ -1588,35 +1594,66 @@ export const useAIMC = ({
       });
     };
 
+    const stopSyncLoop = () => {
+      if (syncTimer) {
+        clearInterval(syncTimer);
+        syncTimer = null;
+      }
+      if (disconnectTimer) {
+        clearTimeout(disconnectTimer);
+        disconnectTimer = null;
+      }
+      if (popOutConnectedRef.current) {
+        popOutConnectedRef.current = false;
+        setIsPopOutStageOpen(false);
+      }
+    };
+
+    const startSyncLoop = () => {
+      if (!popOutConnectedRef.current) {
+        popOutConnectedRef.current = true;
+        setIsPopOutStageOpen(true);
+      }
+      if (!syncTimer) {
+        tickCount = 0;
+        syncTimer = setInterval(() => {
+          tickCount++;
+          if (isSpeakingRef.current || isGeneratingRef.current || tickCount % 12 === 0) {
+            pushCurrentState();
+          }
+        }, 33);
+      }
+      // Auto-stop if pop-out window disappeared without firing 'bye' (hello pings every 3s)
+      if (disconnectTimer) clearTimeout(disconnectTimer);
+      disconnectTimer = setTimeout(() => {
+        stopSyncLoop();
+      }, 8000);
+    };
+
     channel.onmessage = (ev) => {
       if (ev.data?.type === 'hello') {
+        startSyncLoop();
         channel.postMessage({
           type: 'config',
           config: avatarConfigRef.current,
           fileVersion: avatarFileVersionRef.current,
         });
         pushCurrentState();
+      } else if (ev.data?.type === 'bye') {
+        stopSyncLoop();
       }
     };
 
-    // Stream live mouth telemetry at ~30fps while speaking (and gentle 4fps heartbeat when idle)
-    let tickCount = 0;
-    const syncTimer = setInterval(() => {
-      tickCount++;
-      if (isSpeakingRef.current || isGeneratingRef.current || tickCount % 8 === 0) {
-        pushCurrentState();
-      }
-    }, 33);
-
     return () => {
-      clearInterval(syncTimer);
+      stopSyncLoop();
       channel.close();
       avatarChannelRef.current = null;
     };
   }, [getMouthTelemetry]);
 
-  // Push immediate state transitions to pop-out window without waiting for interval tick
+  // Push immediate state transitions to pop-out window (no-op when no pop-out window is open)
   useEffect(() => {
+    if (!popOutConnectedRef.current) return;
     avatarChannelRef.current?.postMessage({
       type: 'telemetry',
       telemetry: getMouthTelemetry(),
@@ -1655,6 +1692,7 @@ export const useAIMC = ({
     avatarConfig,
     updateAvatarConfig,
     avatarFileVersion,
+    isPopOutStageOpen,
     uploadCustomAvatarPhoto,
     clearCustomPhoto,
     uploadCustomAvatarFile,

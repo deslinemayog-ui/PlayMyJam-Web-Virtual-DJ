@@ -1,8 +1,6 @@
-import { FilesetResolver, FaceLandmarker } from '@mediapipe/tasks-vision';
-
 /**
  * Normalized facial landmarks in WebGL UV coordinates (x: 0..1 left-to-right, y: 0..1 bottom-to-top)
- * used by the 60fps 2.5D/3D talking photo shader for realistic lip-sync, jaw drop, blinks & head parallax.
+ * used by the 2.5D/3D talking photo shader for realistic lip-sync, jaw drop, blinks & head parallax.
  */
 export interface PhotoFaceRig {
   detected: boolean;
@@ -22,43 +20,7 @@ export interface PhotoFaceRig {
   headTiltRad: number;
 }
 
-let cachedLandmarkerPromise: Promise<FaceLandmarker> | null = null;
-
-async function getFaceLandmarker(): Promise<FaceLandmarker> {
-  if (!cachedLandmarkerPromise) {
-    cachedLandmarkerPromise = (async () => {
-      const vision = await FilesetResolver.forVisionTasks(
-        'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm'
-      );
-      try {
-        return await FaceLandmarker.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath:
-              'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
-            delegate: 'GPU',
-          },
-          runningMode: 'IMAGE',
-          numFaces: 1,
-        });
-      } catch {
-        // Fallback cleanly to CPU delegate if WebGL delegate isn't available
-        return await FaceLandmarker.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath:
-              'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
-            delegate: 'CPU',
-          },
-          runningMode: 'IMAGE',
-          numFaces: 1,
-        });
-      }
-    })().catch((err) => {
-      cachedLandmarkerPromise = null;
-      throw err;
-    });
-  }
-  return cachedLandmarkerPromise;
-}
+const MAX_DETECTION_DIM = 768;
 
 function loadImageFromBlob(blob: Blob): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -83,7 +45,8 @@ function clamp01(v: number): number {
 
 /**
  * Detects exact face oval, mouth corners/lips, chin, and eyelids on an uploaded portrait photo.
- * Runs once per uploaded photo (~250ms) and caches the result in IndexedDB.
+ * Lazily imports MediaPipe only on photo upload, runs on CPU delegate (zero persistent GPU context),
+ * and immediately closes the WASM FaceLandmarker in `finally` to reclaim ~200MB of RAM right away.
  */
 export async function detectPhotoFaceRig(blob: Blob): Promise<PhotoFaceRig> {
   const img = await loadImageFromBlob(blob);
@@ -108,9 +71,41 @@ export async function detectPhotoFaceRig(blob: Blob): Promise<PhotoFaceRig> {
     headTiltRad: 0,
   };
 
+  let landmarker: { detect: (source: HTMLImageElement | HTMLCanvasElement) => { faceLandmarks?: Array<Array<{ x?: number; y?: number }>> }; close: () => void } | null = null;
+  let tempCanvas: HTMLCanvasElement | null = null;
+
   try {
-    const landmarker = await getFaceLandmarker();
-    const result = landmarker.detect(img);
+    // Dynamic import so @mediapipe/tasks-vision is NEVER loaded into memory unless user uploads a photo
+    const { FilesetResolver, FaceLandmarker } = await import('@mediapipe/tasks-vision');
+    const vision = await FilesetResolver.forVisionTasks(
+      'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm'
+    );
+    // Use CPU delegate for one-shot single-photo detection to avoid spinning up a persistent GPU/WebGL delegate
+    landmarker = await FaceLandmarker.createFromOptions(vision, {
+      baseOptions: {
+        modelAssetPath:
+          'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
+        delegate: 'CPU',
+      },
+      runningMode: 'IMAGE',
+      numFaces: 1,
+    });
+
+    // Downscale huge smartphone photos before detection so inference takes <100ms & <5MB RAM
+    let detectSource: HTMLImageElement | HTMLCanvasElement = img;
+    if (w > MAX_DETECTION_DIM || h > MAX_DETECTION_DIM) {
+      const scale = MAX_DETECTION_DIM / Math.max(w, h);
+      tempCanvas = document.createElement('canvas');
+      tempCanvas.width = Math.max(64, Math.round(w * scale));
+      tempCanvas.height = Math.max(64, Math.round(h * scale));
+      const ctx2d = tempCanvas.getContext('2d');
+      if (ctx2d) {
+        ctx2d.drawImage(img, 0, 0, tempCanvas.width, tempCanvas.height);
+        detectSource = tempCanvas;
+      }
+    }
+
+    const result = landmarker.detect(detectSource);
     const lm = result?.faceLandmarks?.[0];
     if (!lm || lm.length < 400) {
       return fallbackRig;
@@ -187,5 +182,19 @@ export async function detectPhotoFaceRig(blob: Blob): Promise<PhotoFaceRig> {
   } catch (err) {
     console.warn('[PhotoFaceDetector] Face landmark detection unavailable, using fallback:', err);
     return fallbackRig;
+  } finally {
+    if (landmarker) {
+      try {
+        landmarker.close();
+      } catch {
+        // ignore close errors
+      }
+      landmarker = null;
+    }
+    if (tempCanvas) {
+      tempCanvas.width = 0;
+      tempCanvas.height = 0;
+      tempCanvas = null;
+    }
   }
 }

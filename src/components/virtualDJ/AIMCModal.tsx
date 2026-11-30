@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import {
   X,
   Mic,
@@ -25,8 +25,10 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
-import AIMCAvatar3D, { type AvatarModelStatus } from '@/components/virtualDJ/AIMCAvatar3D';
+import type { AvatarModelStatus } from '@/components/virtualDJ/AIMCAvatar3D';
 import type { useAIMC } from '@/hooks/useAIMC';
+
+const AIMCAvatar3D = lazy(() => import('@/components/virtualDJ/AIMCAvatar3D'));
 import type { AIMCAccent, AIMCEnergy, AIMCVoiceName } from '@/lib/playServerApi';
 import {
   STARTER_VRM_AVATARS,
@@ -144,7 +146,17 @@ const AIMCModal: React.FC<AIMCModalProps> = ({
       if (e.key === 'Escape') onClose();
     };
     document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      setTimeout(() => {
+        void window.electronAPI?.reclaimMemory?.();
+        try {
+          window.gc?.();
+        } catch {
+          // ignore
+        }
+      }, 80);
+    };
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
@@ -614,19 +626,27 @@ const AIMCModal: React.FC<AIMCModalProps> = ({
               {/* Live 3D Talking Avatar Preview */}
               <div className="md:col-span-5 flex flex-col gap-1.5">
                 <div className="relative h-64 rounded-xl overflow-hidden border border-white/15 bg-black/40">
-                  <AIMCAvatar3D
-                    config={avatarConfig}
-                    fileVersion={aiMC.avatarFileVersion}
-                    isSpeaking={aiMC.isSpeaking}
-                    isGenerating={aiMC.isGenerating}
-                    isMusicPlaying={isMusicPlaying}
-                    currentEventType={aiMC.currentEventType}
-                    currentLine={aiMC.currentLine}
-                    mcName={config.mcName}
-                    getMouthTelemetry={aiMC.getMouthTelemetry}
-                    onModelStatusChange={setAvatarModelStatus}
-                    className="w-full h-full"
-                  />
+                  <Suspense
+                    fallback={
+                      <div className="w-full h-full flex items-center justify-center bg-[#0f1024] text-amber-300">
+                        <Loader2 className="w-5 h-5 animate-spin" />
+                      </div>
+                    }
+                  >
+                    <AIMCAvatar3D
+                      config={avatarConfig}
+                      fileVersion={aiMC.avatarFileVersion}
+                      isSpeaking={aiMC.isSpeaking}
+                      isGenerating={aiMC.isGenerating}
+                      isMusicPlaying={isMusicPlaying}
+                      currentEventType={aiMC.currentEventType}
+                      currentLine={aiMC.currentLine}
+                      mcName={config.mcName}
+                      getMouthTelemetry={aiMC.getMouthTelemetry}
+                      onModelStatusChange={setAvatarModelStatus}
+                      className="w-full h-full"
+                    />
+                  </Suspense>
                 </div>
                 <div className="flex items-center justify-between gap-2 px-1 text-[10px]">
                   <span className="text-gray-300 truncate">{avatarModelStatus.label}</span>

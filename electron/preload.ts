@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webFrame } from 'electron';
 
 function subscribe<T = unknown>(channel: string, callback: (payload: T) => void) {
   const listener = (_event: Electron.IpcRendererEvent, payload: T) => callback(payload);
@@ -28,6 +28,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
   storeSet: (key: string, value: string) => ipcRenderer.invoke('store-set', key, value),
   storeDelete: (key: string) => ipcRenderer.invoke('store-delete', key),
   openAvatarWindow: () => ipcRenderer.invoke('open-avatar-window'),
+  reclaimMemory: async () => {
+    try {
+      // Immediately release Blink in-memory decoded images, fonts, and resource caches
+      webFrame.clearCache();
+    } catch {
+      // ignore
+    }
+    try {
+      await ipcRenderer.invoke('reclaim-memory');
+    } catch {
+      // ignore
+    }
+  },
   checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
   restartAndInstallUpdate: () => ipcRenderer.invoke('restart-and-install-update'),
   onUpdateAvailable: (callback: (info: unknown) => void) => subscribe('update-available', callback),

@@ -14,6 +14,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // Allow Pioneer MIDI controllers to start deck playback immediately without requiring a mouse click first
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+// Keep Electron lightweight & well under 2GB RAM: cap renderer V8 heap, enable instant GC reclaim on close, and cap caches
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=640 --expose-gc');
+app.commandLine.appendSwitch('disk-cache-size', String(80 * 1024 * 1024));
+app.commandLine.appendSwitch('media-cache-size', String(64 * 1024 * 1024));
 
 let mainWindow: BrowserWindow | null = null;
 let avatarWindow: BrowserWindow | null = null;
@@ -36,6 +40,7 @@ function openAvatarStageWindow() {
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
+      backgroundThrottling: false, // Keep OBS / TikTok window capture animating when VirtualDJ is focused
       preload: path.join(__dirname, 'preload.cjs'),
     },
   });
@@ -61,6 +66,7 @@ function createWindow() {
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
+      backgroundThrottling: true,
       preload: path.join(__dirname, 'preload.cjs'),
     },
   });
@@ -609,6 +615,23 @@ function parseLocalArtistTitle(entry: Record<string, unknown>): { artist: string
 
   ipcMain.handle('open-avatar-window', () => {
     openAvatarStageWindow();
+    return { success: true };
+  });
+
+  ipcMain.handle('reclaim-memory', async () => {
+    try {
+      await session.defaultSession.clearCodeCaches({});
+    } catch {
+      // ignore cache clear errors
+    }
+    const maybeGc = (globalThis as unknown as { gc?: () => void }).gc;
+    if (typeof maybeGc === 'function') {
+      try {
+        maybeGc();
+      } catch {
+        // ignore
+      }
+    }
     return { success: true };
   });
 

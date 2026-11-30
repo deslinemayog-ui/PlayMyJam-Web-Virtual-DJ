@@ -102,7 +102,32 @@
   }
 
   .glass-card {
-    @apply bg-white/5 backdrop-blur-lg border border-white/10 rounded-2xl;
+    @apply bg-[#1b1a36]/90 border border-white/10 rounded-2xl;
+  }
+
+  @keyframes discoSpin {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+  }
+
+  @keyframes discoFloat {
+    0%, 100% {
+      transform: translate3d(-50%, -50%, 0);
+      opacity: 0.78;
+    }
+    50% {
+      transform: translate3d(-50%, calc(-50% - 3px), 0);
+      opacity: 1;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    @keyframes discoSpin {
+      0%, 100% { opacity: 0.7; }
+    }
+    @keyframes discoFloat {
+      0%, 100% { opacity: 0.7; }
+    }
   }
 
   .hover-lift {

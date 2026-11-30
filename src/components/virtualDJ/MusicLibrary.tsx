@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Music,
   Search,
@@ -69,6 +69,17 @@ const MusicLibrary: React.FC<MusicLibraryProps> = ({
     song: null,
     isLoading: false
   });
+  const [visibleCount, setVisibleCount] = useState(80);
+  const createdBlobUrlsRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    return () => {
+      for (const blobUrl of createdBlobUrlsRef.current) {
+        URL.revokeObjectURL(blobUrl);
+      }
+      createdBlobUrlsRef.current = [];
+    };
+  }, []);
 
   // Source toggle state — now includes 'ai'
   const [source, setSource] = useState<'server' | 'local' | 'ai'>('server');
@@ -77,6 +88,10 @@ const MusicLibrary: React.FC<MusicLibraryProps> = ({
 
   // Search state for filtering tracks
   const [search, setSearch] = useState('');
+
+  useEffect(() => {
+    setVisibleCount(80);
+  }, [search, source]);
 
   // External search fallback state (when song isn't in PlayMyJam server library)
   const [isSearchingExternal, setIsSearchingExternal] = useState(false);
@@ -159,6 +174,7 @@ const MusicLibrary: React.FC<MusicLibraryProps> = ({
     const files = Array.from(e.target.files);
     const newSongs: Song[] = files.map((file, i) => {
       const url = URL.createObjectURL(file);
+      createdBlobUrlsRef.current.push(url);
       return {
         id: `local-${Date.now()}-${i}`,
         title: file.name.replace(/\.[^/.]+$/, ""),
@@ -436,8 +452,9 @@ const MusicLibrary: React.FC<MusicLibraryProps> = ({
             )}
           </div>
         ) : (
-          // Use memoized sorted and filtered songs
-          sortedAndFilteredSongs.map((song) => {
+          // Render paginated slice (80 at a time) so huge DJ libraries never bloat DOM / image memory
+          <>
+          {sortedAndFilteredSongs.slice(0, visibleCount).map((song) => {
             const isPlaying = isSongPlaying(song.id);
             const hasBids = songHasBids(song.id);
             const bidAmount = getSongBidAmount(song.id);
@@ -467,6 +484,8 @@ const MusicLibrary: React.FC<MusicLibraryProps> = ({
                       <img
                         src={song.albumArt}
                         alt="Album Art"
+                        loading="lazy"
+                        decoding="async"
                         className="w-full h-full object-cover"
                       />
                     ) : (
@@ -549,7 +568,17 @@ const MusicLibrary: React.FC<MusicLibraryProps> = ({
                 </div>
               </div>
             );
-          })
+          })}
+          {sortedAndFilteredSongs.length > visibleCount && (
+            <button
+              type="button"
+              onClick={() => setVisibleCount((c) => c + 80)}
+              className="w-full py-1.5 mt-1 rounded-md bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] text-purple-200 font-semibold transition-colors"
+            >
+              Show more ({sortedAndFilteredSongs.length - visibleCount} remaining)
+            </button>
+          )}
+          </>
         )}
 
         {/* External Search Results (fetched via play-server & saved to Firebase) */}
@@ -598,6 +627,8 @@ const MusicLibrary: React.FC<MusicLibraryProps> = ({
                         <img
                           src={item.thumbnail}
                           alt={item.title}
+                          loading="lazy"
+                          decoding="async"
                           className="w-full h-full object-cover"
                         />
                       ) : (
@@ -729,4 +760,4 @@ const MusicLibrary: React.FC<MusicLibraryProps> = ({
   );
 };
 
-export default MusicLibrary;
+export default React.memo(MusicLibrary);

@@ -747,9 +747,15 @@ export const useMusicPlayer = () => {
         dispatch(setDeckALoading(false));
       };
 
+      let lastDispatchedTimeA = -1;
       const handleTimeUpdate = () => {
-        if (deckAAudioRef.current) {
-          dispatch(setDeckAPosition(deckAAudioRef.current.currentTime));
+        const el = deckAAudioRef.current;
+        if (!el) return;
+        const t = el.currentTime;
+        const dur = el.duration || 0;
+        if (Math.abs(t - lastDispatchedTimeA) >= 0.25 || t === 0 || (dur > 0 && dur - t <= 1)) {
+          lastDispatchedTimeA = t;
+          dispatch(setDeckAPosition(t));
         }
       };
 
@@ -1091,9 +1097,15 @@ export const useMusicPlayer = () => {
         dispatch(setDeckBLoading(false));
       };
 
+      let lastDispatchedTimeB = -1;
       const handleTimeUpdate = () => {
-        if (deckBAudioRef.current) {
-          dispatch(setDeckBPosition(deckBAudioRef.current.currentTime));
+        const el = deckBAudioRef.current;
+        if (!el) return;
+        const t = el.currentTime;
+        const dur = el.duration || 0;
+        if (Math.abs(t - lastDispatchedTimeB) >= 0.25 || t === 0 || (dur > 0 && dur - t <= 1)) {
+          lastDispatchedTimeB = t;
+          dispatch(setDeckBPosition(t));
         }
       };
 
@@ -2183,6 +2195,25 @@ export const useMusicPlayer = () => {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Auto-suspend idle Web Audio engine when both decks are paused & not recording (saves continuous audio daemon CPU/heat)
+  const isDeckAPlayingNow = Boolean(musicPlayerState?.deckA?.isPlaying);
+  const isDeckBPlayingNow = Boolean(musicPlayerState?.deckB?.isPlaying);
+  const isRecordingNow = Boolean(musicPlayerState?.isRecording);
+  useEffect(() => {
+    if (isDeckAPlayingNow || isDeckBPlayingNow || isRecordingNow) {
+      if (audioContextRef.current?.state === 'suspended') {
+        audioContextRef.current.resume().catch(() => {});
+      }
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (audioContextRef.current && audioContextRef.current.state === 'running') {
+        audioContextRef.current.suspend().catch(() => {});
+      }
+    }, 6000);
+    return () => clearTimeout(timer);
+  }, [isDeckAPlayingNow, isDeckBPlayingNow, isRecordingNow]);
 
   // Ensure we have a valid state object
   if (!musicPlayerState || typeof musicPlayerState !== 'object') {

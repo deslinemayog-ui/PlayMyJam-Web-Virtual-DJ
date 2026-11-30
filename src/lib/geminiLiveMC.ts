@@ -135,6 +135,14 @@ export class GeminiLiveMCClient {
   private timeData: Uint8Array<ArrayBuffer> | null = null;
   private gainNode: GainNode | null = null;
   private activeSources = new Set<AudioBufferSourceNode>();
+  private audioIdleSuspendTimer: ReturnType<typeof setTimeout> | null = null;
+  private telemetryOut: LiveMouthTelemetry = {
+    rms: 0,
+    low: 0,
+    mid: 0,
+    high: 0,
+    active: false,
+  };
   private nextPlayTime = 0;
   private volume = 0.95;
 
@@ -188,10 +196,26 @@ export class GeminiLiveMCClient {
       this.preGainNode.connect(this.gainNode);
       this.gainNode.connect(this.audioCtx.destination);
     }
+    if (this.audioIdleSuspendTimer) {
+      clearTimeout(this.audioIdleSuspendTimer);
+      this.audioIdleSuspendTimer = null;
+    }
     if (this.audioCtx.state === 'suspended') {
       this.audioCtx.resume().catch(() => {});
     }
     return this.audioCtx;
+  }
+
+  private scheduleAudioSuspend(): void {
+    if (this.audioIdleSuspendTimer) {
+      clearTimeout(this.audioIdleSuspendTimer);
+    }
+    this.audioIdleSuspendTimer = setTimeout(() => {
+      this.audioIdleSuspendTimer = null;
+      if (this.activeSources.size === 0 && !this.activeTurn && this.audioCtx && this.audioCtx.state === 'running') {
+        this.audioCtx.suspend().catch(() => {});
+      }
+    }, 3000);
   }
 
   /**
@@ -224,6 +248,9 @@ export class GeminiLiveMCClient {
             } catch {
               // ignore
             }
+            if (this.activeSources.size === 0) {
+              this.scheduleAudioSuspend();
+            }
             resolve();
           };
           source.start(0);
@@ -233,9 +260,10 @@ export class GeminiLiveMCClient {
   }
 
   /**
-   * Synchronous zero-allocation real-time vocal amplitude & formant bands for 60fps 3D lip-sync.
+   * Synchronous zero-allocation real-time vocal amplitude & formant bands for 3D lip-sync.
    */
   public getMouthTelemetry(): LiveMouthTelemetry {
+    const out = this.telemetryOut;
     if (
       !this.analyserNode ||
       !this.audioCtx ||
@@ -243,7 +271,12 @@ export class GeminiLiveMCClient {
       !this.freqData ||
       !this.timeData
     ) {
-      return { rms: 0, low: 0, mid: 0, high: 0, active: false };
+      out.rms = 0;
+      out.low = 0;
+      out.mid = 0;
+      out.high = 0;
+      out.active = false;
+      return out;
     }
 
     this.analyserNode.getByteTimeDomainData(this.timeData);
@@ -268,13 +301,12 @@ export class GeminiLiveMCClient {
       return Math.min(1, sum / ((end - start + 1) * 185));
     };
 
-    return {
-      rms,
-      low: bandAvg(140, 620),
-      mid: bandAvg(620, 1900),
-      high: bandAvg(1900, 5200),
-      active: true,
-    };
+    out.rms = rms;
+    out.low = bandAvg(140, 620);
+    out.mid = bandAvg(620, 1900);
+    out.high = bandAvg(1900, 5200);
+    out.active = true;
+    return out;
   }
 
   private stopScheduledAudio(): void {
@@ -335,6 +367,7 @@ export class GeminiLiveMCClient {
       // Credit Protection #2: Auto-sleep WebSocket after 2 minutes of silence
       this.scheduleIdleSleep();
     }
+    this.scheduleAudioSuspend();
   }
 
   private schedulePcmChunk(base64Data: string, mimeType?: string): void {
@@ -675,6 +708,10 @@ export class GeminiLiveMCClient {
 
   public dispose(): void {
     this.disconnect();
+    if (this.audioIdleSuspendTimer) {
+      clearTimeout(this.audioIdleSuspendTimer);
+      this.audioIdleSuspendTimer = null;
+    }
     if (this.audioCtx && this.audioCtx.state !== 'closed') {
       this.audioCtx.close().catch(() => {});
     }

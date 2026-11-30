@@ -82,6 +82,9 @@ export default defineConfig(({ mode }) => ({
           if (id.includes('three') || id.includes('@pixiv/three-vrm')) {
             return 'three-vendor';
           }
+          if (id.includes('@mediapipe')) {
+            return 'mediapipe-vendor';
+          }
         },
       },
     },

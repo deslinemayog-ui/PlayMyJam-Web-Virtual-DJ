@@ -56,9 +56,19 @@ const DeckA: React.FC<DeckAProps> = ({
   const [cuePoint, setCuePointState] = useState<number | null>(null);
   const [isSlipMode, setIsSlipMode] = useState(false);
   const [hotCues, setHotCues] = useState<(number | null)[]>(Array(8).fill(null));
-  const [visualizerData, setVisualizerData] = useState<number[]>([]);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const animationRef = useRef<number>();
+  const barsRef = useRef<Float32Array>(new Float32Array(32));
+  const droppedBlobUrlRef = useRef<string | null>(null);
+  const loopInRef = useRef<number | null>(loopIn);
+  const loopOutRef = useRef<number | null>(loopOut);
+  const cuePointRef = useRef<number | null>(cuePoint);
+  const durationRef = useRef<number>(deckA.duration || 0);
+  loopInRef.current = loopIn;
+  loopOutRef.current = loopOut;
+  cuePointRef.current = cuePoint;
+  durationRef.current = deckA.duration || 0;
+
   const {clearCurrentBid} = useAudioLogic();
   // Vinyl scratching state
   const [isScratching, setIsScratching] = useState(false);
@@ -66,52 +76,25 @@ const DeckA: React.FC<DeckAProps> = ({
   const [originalPlaybackRate, setOriginalPlaybackRate] = useState(1);
   const vinylRef = useRef<HTMLDivElement>(null);
 
-
+  useEffect(() => {
+    return () => {
+      if (droppedBlobUrlRef.current) {
+        URL.revokeObjectURL(droppedBlobUrlRef.current);
+        droppedBlobUrlRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if((deckA?.position > 43) && (deckA?.position < 46) ){
       clearCurrentBid(deckA?.currentTrack)
     }
   },[deckA?.position])
-  useEffect(() => {
-    if (deckA.isPlaying) {
-      const generateVisualizerData = () => {
-        const bars = 32; // Number of frequency bars around the vinyl
-        const data = Array.from({ length: bars }, (_, i) => {
-          // Simulate frequency data with some randomness and bass emphasis
-          const bassBoost = i < 8 ? 1.5 : 1;
-          const midBoost = i >= 8 && i < 16 ? 1.2 : 1;
-          const trebleBoost = i >= 24 ? 1.3 : 1;
 
-          return (Math.random() * 0.8 + 0.2) * bassBoost * midBoost * trebleBoost;
-        });
-        setVisualizerData(data);
-
-        animationRef.current = requestAnimationFrame(generateVisualizerData);
-      };
-
-      generateVisualizerData();
-    } else {
-      // Stop animation when not playing
-      if (animationRef.current) {
-        cancelAnimationFrame(animationRef.current);
-      }
-      // Fade out visualizer
-      setVisualizerData(prev => prev.map(val => val * 0.9));
-    }
-
-    return () => {
-      if (animationRef.current) {
-        cancelAnimationFrame(animationRef.current);
-      }
-    };
-  }, [deckA.isPlaying]);
-
-  // Draw circular music visualizer around vinyl
-  useEffect(() => {
+  // Draw circular visualizer directly on 2D canvas at 20fps with ZERO React re-renders
+  const drawVisualizerFrame = useRef((showBars: boolean) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
@@ -122,97 +105,121 @@ const DeckA: React.FC<DeckAProps> = ({
 
     ctx.clearRect(0, 0, width, height);
 
-    if (visualizerData.length > 0) {
-      const barCount = visualizerData.length;
+    if (showBars) {
+      const bars = barsRef.current;
+      const barCount = bars.length;
       const angleStep = (Math.PI * 2) / barCount;
+      const bandColors = ['#f43f5e', '#a855f7', '#6366f1', '#22d3ee'];
 
-      visualizerData.forEach((amplitude, index) => {
-        const angle = index * angleStep - Math.PI / 2; // Start from top
-        const barHeight = amplitude * 22; // Scale the bar height
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
 
-        // Calculate positions
-        const innerRadius = radius - 5;
-        const outerRadius = innerRadius + barHeight;
-
-        const x1 = centerX + Math.cos(angle) * innerRadius;
-        const y1 = centerY + Math.sin(angle) * innerRadius;
-        const x2 = centerX + Math.cos(angle) * outerRadius;
-        const y2 = centerY + Math.sin(angle) * outerRadius;
-
-        // Create gradient for each bar
-        const gradient = ctx.createLinearGradient(x1, y1, x2, y2);
-
-        // Color based on frequency (bass = red, mid = purple, treble = blue)
-        if (index < 8) {
-          // Bass frequencies - red to purple
-          gradient.addColorStop(0, '#ef4444');
-          gradient.addColorStop(1, '#a855f7');
-        } else if (index < 16) {
-          // Low-mid frequencies - purple
-          gradient.addColorStop(0, '#a855f7');
-          gradient.addColorStop(1, '#c084fc');
-        } else if (index < 24) {
-          // High-mid frequencies - purple to blue
-          gradient.addColorStop(0, '#a855f7');
-          gradient.addColorStop(1, '#3b82f6');
-        } else {
-          // Treble frequencies - blue to cyan
-          gradient.addColorStop(0, '#3b82f6');
-          gradient.addColorStop(1, '#06b6d4');
-        }
-
-        // Draw the bar
-        ctx.strokeStyle = gradient;
-        ctx.lineWidth = 3;
-        ctx.lineCap = 'round';
+      // Batch into 4 color passes instead of allocating 32 gradients per frame
+      for (let band = 0; band < 4; band++) {
+        ctx.strokeStyle = bandColors[band];
         ctx.beginPath();
-        ctx.moveTo(x1, y1);
-        ctx.lineTo(x2, y2);
+        const start = band * 8;
+        const end = start + 8;
+        for (let index = start; index < end; index++) {
+          const angle = index * angleStep - Math.PI / 2;
+          const barHeight = bars[index] * 22;
+          const innerRadius = radius - 5;
+          const outerRadius = innerRadius + barHeight;
+          const cosA = Math.cos(angle);
+          const sinA = Math.sin(angle);
+          ctx.moveTo(centerX + cosA * innerRadius, centerY + sinA * innerRadius);
+          ctx.lineTo(centerX + cosA * outerRadius, centerY + sinA * outerRadius);
+        }
         ctx.stroke();
-      });
+      }
     }
 
-    // Draw loop and cue indicators as small dots around the circle
+    const dur = durationRef.current;
     const indicatorRadius = radius + 16;
 
-    if (loopIn !== null && deckA.duration > 0) {
-      const progress = loopIn / deckA.duration;
-      const angle = progress * Math.PI * 2 - Math.PI / 2;
-      const x = centerX + Math.cos(angle) * indicatorRadius;
-      const y = centerY + Math.sin(angle) * indicatorRadius;
-
+    if (loopInRef.current !== null && dur > 0) {
+      const angle = (loopInRef.current / dur) * Math.PI * 2 - Math.PI / 2;
       ctx.fillStyle = '#10b981';
       ctx.beginPath();
-      ctx.arc(x, y, 4, 0, Math.PI * 2);
+      ctx.arc(centerX + Math.cos(angle) * indicatorRadius, centerY + Math.sin(angle) * indicatorRadius, 4, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    if (loopOut !== null && deckA.duration > 0) {
-      const progress = loopOut / deckA.duration;
-      const angle = progress * Math.PI * 2 - Math.PI / 2;
-      const x = centerX + Math.cos(angle) * indicatorRadius;
-      const y = centerY + Math.sin(angle) * indicatorRadius;
-
+    if (loopOutRef.current !== null && dur > 0) {
+      const angle = (loopOutRef.current / dur) * Math.PI * 2 - Math.PI / 2;
       ctx.fillStyle = '#ef4444';
       ctx.beginPath();
-      ctx.arc(x, y, 4, 0, Math.PI * 2);
+      ctx.arc(centerX + Math.cos(angle) * indicatorRadius, centerY + Math.sin(angle) * indicatorRadius, 4, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    if (cuePoint !== null && deckA.duration > 0) {
-      const progress = cuePoint / deckA.duration;
-      const angle = progress * Math.PI * 2 - Math.PI / 2;
-      const x = centerX + Math.cos(angle) * indicatorRadius;
-      const y = centerY + Math.sin(angle) * indicatorRadius;
-
+    if (cuePointRef.current !== null && dur > 0) {
+      const angle = (cuePointRef.current / dur) * Math.PI * 2 - Math.PI / 2;
       ctx.fillStyle = '#f59e0b';
       ctx.beginPath();
-      ctx.arc(x, y, 4, 0, Math.PI * 2);
+      ctx.arc(centerX + Math.cos(angle) * indicatorRadius, centerY + Math.sin(angle) * indicatorRadius, 4, 0, Math.PI * 2);
       ctx.fill();
     }
+  });
 
-    // Playhead indicator removed - was annoying
-  }, [visualizerData, deckA.position, deckA.duration, loopIn, loopOut, cuePoint]);
+  useEffect(() => {
+    if (!deckA.isPlaying) {
+      if (animationRef.current) {
+        cancelAnimationFrame(animationRef.current);
+        animationRef.current = undefined;
+      }
+      barsRef.current.fill(0);
+      drawVisualizerFrame.current(false);
+      return;
+    }
+
+    let lastTime = 0;
+    const tick = (now: number) => {
+      if (document.hidden) {
+        animationRef.current = undefined;
+        return;
+      }
+      animationRef.current = requestAnimationFrame(tick);
+      if (now - lastTime < 50) return; // Cap at 20fps
+      lastTime = now;
+
+      const bars = barsRef.current;
+      for (let i = 0; i < 32; i++) {
+        const boost = i < 8 ? 1.5 : i < 16 ? 1.2 : i >= 24 ? 1.3 : 1;
+        bars[i] = (Math.random() * 0.8 + 0.2) * boost;
+      }
+      drawVisualizerFrame.current(true);
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (animationRef.current) {
+          cancelAnimationFrame(animationRef.current);
+          animationRef.current = undefined;
+        }
+      } else if (!animationRef.current) {
+        animationRef.current = requestAnimationFrame(tick);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    if (!document.hidden) {
+      animationRef.current = requestAnimationFrame(tick);
+    }
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (animationRef.current) {
+        cancelAnimationFrame(animationRef.current);
+        animationRef.current = undefined;
+      }
+    };
+  }, [deckA.isPlaying]);
+
+  useEffect(() => {
+    if (!deckA.isPlaying) {
+      drawVisualizerFrame.current(false);
+    }
+  }, [deckA.isPlaying, deckA.duration, loopIn, loopOut, cuePoint]);
 
   // Handler functions
   const handleSetLoopIn = () => {
@@ -336,7 +343,11 @@ const DeckA: React.FC<DeckAProps> = ({
     } else if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       const file = e.dataTransfer.files[0];
       if (file.type.startsWith('audio/')) {
+        if (droppedBlobUrlRef.current) {
+          URL.revokeObjectURL(droppedBlobUrlRef.current);
+        }
         const url = URL.createObjectURL(file);
+        droppedBlobUrlRef.current = url;
         const song = {
           id: `dropped-${Date.now()}`,
           title: file.name.replace(/\.[^/.]+$/, ""),
@@ -679,4 +690,4 @@ const DeckA: React.FC<DeckAProps> = ({
   );
 };
 
-export default DeckA;
+export default React.memo(DeckA);

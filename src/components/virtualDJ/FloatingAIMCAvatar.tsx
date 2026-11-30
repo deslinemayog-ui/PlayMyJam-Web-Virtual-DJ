@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import {
   ExternalLink,
   Maximize2,
@@ -7,10 +7,12 @@ import {
   X,
   GripHorizontal,
   Sparkles,
+  Loader2,
 } from 'lucide-react';
-import AIMCAvatar3D from '@/components/virtualDJ/AIMCAvatar3D';
 import type { useAIMC } from '@/hooks/useAIMC';
 import type { AvatarBackdropMode } from '@/lib/avatarStore';
+
+const AIMCAvatar3D = lazy(() => import('@/components/virtualDJ/AIMCAvatar3D'));
 
 type AIMCController = ReturnType<typeof useAIMC>;
 
@@ -40,8 +42,27 @@ const FloatingAIMCAvatar: React.FC<FloatingAIMCAvatarProps> = ({
     origX: number;
     origY: number;
   } | null>(null);
+  const wasMountedRef = useRef(false);
+  const shouldRender = avatarConfig.enabled && !isSuspended;
 
-  if (!avatarConfig.enabled || isSuspended) {
+  // Immediately reclaim Chromium/Blink decoded caches & V8 heap when closing or suspending the 3D MC box
+  useEffect(() => {
+    if (wasMountedRef.current && !shouldRender) {
+      const timer = setTimeout(() => {
+        void window.electronAPI?.reclaimMemory?.();
+        try {
+          window.gc?.();
+        } catch {
+          // ignore if --expose-gc is not enabled (e.g. web browser)
+        }
+      }, 60);
+      wasMountedRef.current = false;
+      return () => clearTimeout(timer);
+    }
+    wasMountedRef.current = shouldRender;
+  }, [shouldRender]);
+
+  if (!shouldRender) {
     return null;
   }
 
@@ -92,20 +113,28 @@ const FloatingAIMCAvatar: React.FC<FloatingAIMCAvatarProps> = ({
             : 'border-purple-400/35 shadow-black/60'
         }`}
       >
-        {/* Live 3D Avatar Canvas */}
-        <AIMCAvatar3D
-          config={avatarConfig}
-          fileVersion={aiMC.avatarFileVersion}
-          isSpeaking={aiMC.isSpeaking}
-          isGenerating={aiMC.isGenerating}
-          isMusicPlaying={isMusicPlaying}
-          currentEventType={aiMC.currentEventType}
-          currentLine={aiMC.currentLine}
-          mcName={aiMC.config.mcName}
-          getMouthTelemetry={aiMC.getMouthTelemetry}
-          compact={!expanded}
-          className="w-full h-full"
-        />
+        {/* Live 3D Avatar Canvas (lazy-loaded so Three.js uses 0 RAM while closed) */}
+        <Suspense
+          fallback={
+            <div className="w-full h-full flex items-center justify-center bg-[#0f1024] text-amber-300">
+              <Loader2 className="w-5 h-5 animate-spin" />
+            </div>
+          }
+        >
+          <AIMCAvatar3D
+            config={avatarConfig}
+            fileVersion={aiMC.avatarFileVersion}
+            isSpeaking={aiMC.isSpeaking}
+            isGenerating={aiMC.isGenerating}
+            isMusicPlaying={isMusicPlaying}
+            currentEventType={aiMC.currentEventType}
+            currentLine={aiMC.currentLine}
+            mcName={aiMC.config.mcName}
+            getMouthTelemetry={aiMC.getMouthTelemetry}
+            compact={!expanded}
+            className="w-full h-full"
+          />
+        </Suspense>
 
         {/* Drag Handle & Quick Controls (fade in cleanly on hover so stream stays spotless) */}
         <div

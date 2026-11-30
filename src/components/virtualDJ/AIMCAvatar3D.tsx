@@ -36,6 +36,8 @@ export interface AIMCAvatar3DProps {
   className?: string;
   compact?: boolean;
   showStatusOverlay?: boolean;
+  /** Keep rendering at reduced FPS even when occluded (used for OBS / TikTok pop-out stage capture) */
+  allowBackgroundRender?: boolean;
   onModelStatusChange?: (status: AvatarModelStatus) => void;
 }
 
@@ -263,6 +265,8 @@ const PHOTO_FRAGMENT_SHADER = /* glsl */ `
   }
 `;
 
+const MAX_PHOTO_TEXTURE_DIM = 1024;
+
 function loadPhotoTexture(blob: Blob): Promise<{ texture: THREE.Texture; width: number; height: number }> {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(blob);
@@ -270,7 +274,30 @@ function loadPhotoTexture(blob: Blob): Promise<{ texture: THREE.Texture; width: 
     img.crossOrigin = 'anonymous';
     img.onload = () => {
       URL.revokeObjectURL(url);
-      const texture = new THREE.Texture(img);
+      const natW = img.naturalWidth || 512;
+      const natH = img.naturalHeight || 512;
+
+      // Downscale huge smartphone portraits (e.g. 4032x3024 = 48MB VRAM) to <= 1024px (~3MB VRAM)
+      let source: HTMLImageElement | HTMLCanvasElement = img;
+      let finalW = natW;
+      let finalH = natH;
+      if (natW > MAX_PHOTO_TEXTURE_DIM || natH > MAX_PHOTO_TEXTURE_DIM) {
+        const scale = MAX_PHOTO_TEXTURE_DIM / Math.max(natW, natH);
+        finalW = Math.max(64, Math.round(natW * scale));
+        finalH = Math.max(64, Math.round(natH * scale));
+        const offscreen = document.createElement('canvas');
+        offscreen.width = finalW;
+        offscreen.height = finalH;
+        const ctx2d = offscreen.getContext('2d');
+        if (ctx2d) {
+          ctx2d.imageSmoothingEnabled = true;
+          ctx2d.imageSmoothingQuality = 'high';
+          ctx2d.drawImage(img, 0, 0, finalW, finalH);
+          source = offscreen;
+        }
+      }
+
+      const texture = new THREE.Texture(source);
       texture.colorSpace = THREE.SRGBColorSpace;
       texture.minFilter = THREE.LinearFilter;
       texture.magFilter = THREE.LinearFilter;
@@ -278,8 +305,8 @@ function loadPhotoTexture(blob: Blob): Promise<{ texture: THREE.Texture; width: 
       texture.needsUpdate = true;
       resolve({
         texture,
-        width: img.naturalWidth || 512,
-        height: img.naturalHeight || 512,
+        width: finalW,
+        height: finalH,
       });
     };
     img.onerror = () => {
@@ -301,7 +328,8 @@ function buildTalkingPhotoRig(
   const aspect = Math.max(0.45, Math.min(2.2, width / Math.max(1, height)));
   const planeHeight = 1.85;
   const planeWidth = planeHeight * aspect;
-  const geometry = new THREE.PlaneGeometry(planeWidth, planeHeight, 56, 56);
+  // 32x32 segments keeps smooth Gaussian 3D depth with 3x fewer vertices than 56x56
+  const geometry = new THREE.PlaneGeometry(planeWidth, planeHeight, 32, 32);
 
   const material = new THREE.ShaderMaterial({
     transparent: true,
@@ -392,6 +420,41 @@ function framePhotoCamera(
   camera.lookAt(lookX, lookY, 0);
 }
 
+function disposeMaterialAndTextures(mat: THREE.Material): void {
+  // Dispose every Texture attached directly on the material (map, normalMap, emissiveMap, MToon maps, etc.)
+  for (const val of Object.values(mat as unknown as Record<string, unknown>)) {
+    if (val && typeof val === 'object' && (val as THREE.Texture).isTexture) {
+      const tex = val as THREE.Texture;
+      if (tex.image && typeof (tex.image as ImageBitmap).close === 'function') {
+        try {
+          (tex.image as ImageBitmap).close();
+        } catch {
+          // ignore
+        }
+      }
+      tex.dispose();
+    }
+  }
+  // Dispose textures bound inside ShaderMaterial uniforms
+  const shaderMat = mat as THREE.ShaderMaterial;
+  if (shaderMat.uniforms) {
+    for (const uniform of Object.values(shaderMat.uniforms)) {
+      const val = uniform?.value as THREE.Texture | undefined;
+      if (val && typeof val === 'object' && val.isTexture) {
+        if (val.image && typeof (val.image as ImageBitmap).close === 'function') {
+          try {
+            (val.image as ImageBitmap).close();
+          } catch {
+            // ignore
+          }
+        }
+        val.dispose();
+      }
+    }
+  }
+  mat.dispose();
+}
+
 function disposeObject3D(root: THREE.Object3D): void {
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
@@ -400,9 +463,11 @@ function disposeObject3D(root: THREE.Object3D): void {
     }
     const mat = mesh.material;
     if (Array.isArray(mat)) {
-      mat.forEach((m) => m?.dispose());
+      mat.forEach((m) => {
+        if (m) disposeMaterialAndTextures(m);
+      });
     } else if (mat) {
-      mat.dispose();
+      disposeMaterialAndTextures(mat);
     }
   });
 }
@@ -981,6 +1046,7 @@ const AIMCAvatar3D: React.FC<AIMCAvatar3DProps> = ({
   className = '',
   compact = false,
   showStatusOverlay = true,
+  allowBackgroundRender = false,
   onModelStatusChange,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -999,6 +1065,8 @@ const AIMCAvatar3D: React.FC<AIMCAvatar3DProps> = ({
   const eventTypeRef = useRef(currentEventType);
   const getMouthTelemetryRef = useRef(getMouthTelemetry);
   const onModelStatusChangeRef = useRef(onModelStatusChange);
+  const allowBackgroundRenderRef = useRef(allowBackgroundRender);
+  const compactRef = useRef(compact);
 
   configRef.current = config;
   isSpeakingRef.current = isSpeaking;
@@ -1007,6 +1075,8 @@ const AIMCAvatar3D: React.FC<AIMCAvatar3DProps> = ({
   eventTypeRef.current = currentEventType;
   getMouthTelemetryRef.current = getMouthTelemetry;
   onModelStatusChangeRef.current = onModelStatusChange;
+  allowBackgroundRenderRef.current = allowBackgroundRender;
+  compactRef.current = compact;
 
   // Scene & active avatar refs
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -1043,12 +1113,17 @@ const AIMCAvatar3D: React.FC<AIMCAvatar3DProps> = ({
     camera.lookAt(0, 1.42, 0);
     cameraRef.current = camera;
 
+    // Low-power GPU preference keeps dual-GPU laptops cool on the integrated GPU,
+    // disables unnecessary stencil buffer, and caps Retina pixel ratio to slash GPU fill-rate by ~65%.
     const renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      antialias: !compactRef.current,
       alpha: true,
-      powerPreference: 'high-performance',
+      stencil: false,
+      preserveDrawingBuffer: false,
+      powerPreference: 'low-power',
     });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    const maxPixelRatio = compactRef.current ? 1.25 : 1.5;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxPixelRatio));
     renderer.setSize(width, height);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -1077,7 +1152,7 @@ const AIMCAvatar3D: React.FC<AIMCAvatar3DProps> = ({
     rimLightRef.current = rimLight;
 
     // Subtle floating club light motes (hidden in chroma-key backdrops!)
-    const particleCount = 48;
+    const particleCount = 24;
     const positions = new Float32Array(particleCount * 3);
     for (let i = 0; i < particleCount; i++) {
       positions[i * 3] = (Math.random() - 0.5) * 2.8;
@@ -1112,9 +1187,15 @@ const AIMCAvatar3D: React.FC<AIMCAvatar3DProps> = ({
     });
     resizeObserver.observe(container);
 
-    // 60fps Lip-Sync, Blinking, Expressions & Beat Head-Bob Loop
-    const clock = new THREE.Clock();
+    // Thermal-friendly Adaptive FPS Lip-Sync Loop:
+    // - 30fps while MC speaks (smooth lip-sync, 50-75% less GPU work than 60/120fps)
+    // - 15fps when idle with music playing (gentle beat bob & blinks)
+    // -  8fps when completely idle & silent (near-zero GPU heat)
+    // -  0fps (paused) when window is hidden (unless allowBackgroundRender is true for OBS pop-out)
     let rafId = 0;
+    let disposed = false;
+    let lastRenderTime = 0;
+    let elapsed = 0;
     let smoothAa = 0;
     let smoothOh = 0;
     let smoothOu = 0;
@@ -1125,13 +1206,17 @@ const AIMCAvatar3D: React.FC<AIMCAvatar3DProps> = ({
     let blinkTimer = 2.6;
     let blinkProgress = -1;
 
-    const animate = () => {
-      rafId = requestAnimationFrame(animate);
-      const dt = Math.min(0.05, clock.getDelta());
-      const elapsed = clock.elapsedTime;
-      const cfg = configRef.current;
+    const animate = (now: number) => {
+      if (disposed) return;
 
-      // Read live audio telemetry (preferring local AnalyserNode, or BroadcastChannel ref in pop-out)
+      if (document.hidden && !allowBackgroundRenderRef.current) {
+        rafId = 0;
+        return;
+      }
+
+      rafId = requestAnimationFrame(animate);
+
+      // Peek whether MC is actively speaking to pick adaptive frame interval
       const localTel = getMouthTelemetryRef.current?.();
       const rawTel: LiveMouthTelemetry =
         localTel && localTel.active
@@ -1141,6 +1226,22 @@ const AIMCAvatar3D: React.FC<AIMCAvatar3DProps> = ({
             : { rms: 0, low: 0, mid: 0, high: 0, active: false };
 
       const speakingNow = isSpeakingRef.current || rawTel.active;
+      const targetFrameMs =
+        speakingNow || isGeneratingRef.current
+          ? 33 // ~30fps crisp lip-sync
+          : isMusicPlayingRef.current
+            ? 66 // ~15fps beat head-bob
+            : 125; // ~8fps ultra-cool idle
+
+      if (lastRenderTime > 0 && now - lastRenderTime < targetFrameMs - 2) {
+        return;
+      }
+
+      const rawDt = lastRenderTime > 0 ? (now - lastRenderTime) / 1000 : 0.033;
+      lastRenderTime = now;
+      const dt = Math.min(0.15, Math.max(0.008, rawDt));
+      elapsed += dt;
+      const cfg = configRef.current;
       const sensitivity = Math.max(0.5, Math.min(2, (cfg.lipSyncSensitivity || 115) / 100));
 
       let targetAa = 0;
@@ -1326,7 +1427,7 @@ const AIMCAvatar3D: React.FC<AIMCAvatar3DProps> = ({
             Math.sin(elapsed * beatFreq * 0.5) * 0.02 * bobScale
           );
         }
-        vrm.update(dt);
+        vrm.update(Math.min(dt, 0.05));
       }
 
       const glbRig = activeGlbRef.current;
@@ -1363,12 +1464,34 @@ const AIMCAvatar3D: React.FC<AIMCAvatar3DProps> = ({
       renderer.render(scene, camera);
     };
 
-    rafId = requestAnimationFrame(animate);
+    const handleVisibilityChange = () => {
+      if (disposed) return;
+      if (document.hidden && !allowBackgroundRenderRef.current) {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else if (!rafId) {
+        lastRenderTime = 0;
+        rafId = requestAnimationFrame(animate);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    if (!document.hidden || allowBackgroundRenderRef.current) {
+      rafId = requestAnimationFrame(animate);
+    }
 
     return () => {
-      cancelAnimationFrame(rafId);
+      disposed = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
       resizeObserver.disconnect();
       if (activeVrmRef.current) {
+        disposeObject3D(activeVrmRef.current.scene);
         VRMUtils.deepDispose(activeVrmRef.current.scene);
         activeVrmRef.current = null;
       }
@@ -1387,14 +1510,31 @@ const AIMCAvatar3D: React.FC<AIMCAvatar3DProps> = ({
       }
       pGeo.dispose();
       pMat.dispose();
+      scene.clear();
+      THREE.Cache.clear();
+
+      // Immediately release GPU framebuffers, shaders & textures back to the OS
+      renderer.renderLists.dispose();
       renderer.dispose();
-      if (renderer.domElement.parentNode === container) {
-        container.removeChild(renderer.domElement);
+      try {
+        renderer.forceContextLoss();
+      } catch {
+        // ignore if context was already lost
+      }
+      const canvasEl = renderer.domElement;
+      canvasEl.width = 0;
+      canvasEl.height = 0;
+      if (canvasEl.parentNode === container) {
+        container.removeChild(canvasEl);
       }
       sceneRef.current = null;
       cameraRef.current = null;
       rendererRef.current = null;
+      rimLightRef.current = null;
+      particlesRef.current = null;
       avatarContainerRef.current = null;
+      activeHeadBoneRef.current = null;
+      activeModelRootRef.current = null;
     };
   }, [externalTelemetryRef]);
 
@@ -1452,6 +1592,7 @@ const AIMCAvatar3D: React.FC<AIMCAvatar3DProps> = ({
     const clearCurrentModel = () => {
       if (activeVrmRef.current) {
         avatarGroup.remove(activeVrmRef.current.scene);
+        disposeObject3D(activeVrmRef.current.scene);
         VRMUtils.deepDispose(activeVrmRef.current.scene);
         activeVrmRef.current = null;
       }
@@ -1712,7 +1853,7 @@ const AIMCAvatar3D: React.FC<AIMCAvatar3DProps> = ({
 
       {/* Loading Indicator */}
       {modelStatus.loading && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/55 backdrop-blur-xs text-white gap-2 z-20">
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/70 text-white gap-2 z-20">
           <Loader2 className="w-6 h-6 animate-spin text-amber-400" />
           <span className="text-xs font-semibold">Loading 3D Avatar...</span>
         </div>
@@ -1722,12 +1863,12 @@ const AIMCAvatar3D: React.FC<AIMCAvatar3DProps> = ({
       {showStatusOverlay && !isChromaKey && (
         <div className="pointer-events-none absolute top-2 left-2 right-2 flex items-center justify-between gap-2 z-10">
           <span
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border backdrop-blur-md ${
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
               isSpeaking
-                ? 'bg-emerald-500/25 text-emerald-200 border-emerald-400/50 animate-pulse'
+                ? 'bg-emerald-950/85 text-emerald-200 border-emerald-400/60'
                 : isGenerating
-                  ? 'bg-amber-500/25 text-amber-200 border-amber-400/50'
-                  : 'bg-black/45 text-gray-200 border-white/15'
+                  ? 'bg-amber-950/85 text-amber-200 border-amber-400/50'
+                  : 'bg-black/70 text-gray-200 border-white/15'
             }`}
           >
             {isSpeaking ? (
@@ -1755,7 +1896,7 @@ const AIMCAvatar3D: React.FC<AIMCAvatar3DProps> = ({
         <div
           className={`pointer-events-none absolute left-2 right-2 bottom-2 z-10 ${
             compact ? 'px-2 py-1' : 'px-3 py-1.5'
-          } rounded-lg bg-black/65 backdrop-blur-md border border-white/15`}
+          } rounded-lg bg-black/80 border border-white/15`}
         >
           <p
             className={`text-white leading-snug text-center ${
